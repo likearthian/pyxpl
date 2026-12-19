@@ -1,0 +1,6 @@
+/.runtime/
+/.venv/
+/.mygo/
+/dist/
+/pyxpl.exe
+__pycache__/

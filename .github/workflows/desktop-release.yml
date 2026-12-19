@@ -1,0 +1,59 @@
+name: Draft desktop release
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: desktop-release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  package-windows:
+    runs-on: windows-latest
+    if: github.ref_name == github.event.repository.default_branch
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build and upload signed updates
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.PYXPL_RELEASE_TOKEN || github.token }}
+          PYXPL_RELEASE_REPOSITORY: ${{ vars.PYXPL_RELEASE_REPOSITORY || github.repository }}
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+          PYXPL_UPDATE_PUBLIC_KEY: ${{ vars.PYXPL_UPDATE_PUBLIC_KEY }}
+        run: |
+          if (!$env:MYGO_UPDATER_PRIVATE_KEY -or !$env:PYXPL_UPDATE_PUBLIC_KEY) {
+            throw 'Configure MYGO_UPDATER_PRIVATE_KEY and PYXPL_UPDATE_PUBLIC_KEY first.'
+          }
+          $repo = $env:PYXPL_RELEASE_REPOSITORY
+          if ($repo -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') {
+            throw 'PYXPL_RELEASE_REPOSITORY must be a GitHub owner/repository.'
+          }
+          $visibility = gh api "repos/$repo" --jq '.visibility'
+          if ($LASTEXITCODE -ne 0 -or $visibility -ne 'public') {
+            throw 'The desktop update feed needs a public GitHub release repository.'
+          }
+          $manifest = Get-Content mygo.json -Raw | ConvertFrom-Json -AsHashtable
+          if ($manifest.version -notmatch '^\d+\.\d+\.\d+$') {
+            throw 'Set a stable desktop version in mygo.json.'
+          }
+          $tag = "desktop-v$($manifest.version)"
+          $releaseFilter = '.[] | select(.tag_name == "{0}") | .draft' -f $tag
+          $existing = gh api --paginate "repos/$repo/releases" --jq $releaseFilter
+          if ($LASTEXITCODE -ne 0) { throw 'Could not access GitHub Releases.' }
+          if ($existing -contains 'false') {
+            throw "Release $tag is already published. Bump the desktop version first."
+          }
+          $manifest.updates = @{
+            publicKey = $env:PYXPL_UPDATE_PUBLIC_KEY.Trim()
+            github = $repo
+            tagPrefix = 'desktop-v'
+          }
+          $manifest | ConvertTo-Json -Depth 20 | Set-Content mygo.json -Encoding utf8
+          go tool mygo build -platform windows/amd64,windows/arm64 -upload
+          if ($LASTEXITCODE -ne 0) { throw 'MyGo release build failed.' }

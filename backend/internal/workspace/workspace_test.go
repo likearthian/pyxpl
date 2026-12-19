@@ -1,0 +1,32 @@
+package workspace
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestNotebookRoundTripAndExternalEdit(t *testing.T) {
+	workbench := &Workspace{}
+	path := filepath.Join(t.TempDir(), "analysis.ipynb")
+	source := `{"nbformat":4,"nbformat_minor":4,"metadata":{"custom":{"keep":true}},"cells":[{"cell_type":"code","metadata":{},"execution_count":1,"source":["import csv\n","42"],"outputs":[{"output_type":"execute_result","execution_count":1,"data":{"text/plain":["42"]},"metadata":{}}]}]}`
+	created, err := workbench.Save(path, "", source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened, err := workbench.Open(path)
+	if err != nil || opened.Revision != created.Revision || !bytes.Equal(opened.Notebook, []byte(source)) {
+		t.Fatalf("round-trip failed: %v, %s", err, opened.Notebook)
+	}
+	updated, err := workbench.Save(path, opened.Revision, source+"\n")
+	if err != nil || updated.Revision == opened.Revision {
+		t.Fatalf("save of an existing notebook failed: %v", err)
+	}
+	if err := os.WriteFile(path, []byte(source+"\n\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workbench.Save(path, updated.Revision, source); err == nil {
+		t.Fatal("overwrote an external edit")
+	}
+}

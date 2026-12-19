@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-src 'self' about:; object-src 'none'; base-uri 'none'">
+  <title>PyXPL</title>
+  <link rel="icon" type="image/png" href="pyxpl-icon.png">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="codemirror.js"></script>
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="workspace-chip">
+      <div class="brand"><img class="brand-mark" src="pyxpl-icon.png" width="20" height="20" alt="">PyXPL</div>
+      <button id="open-folder" class="workspace-picker" title="Switch or open workspace folder" aria-haspopup="menu" aria-expanded="false"><span id="workspace-name">No workspace</span><span data-icon="chevron"></span></button>
+    </div>
+    <div class="spacer"></div>
+    <div class="notebook-actions" role="group" aria-label="Notebook actions">
+      <button id="open-notebook" class="mast-action"><span data-icon="folder"></span>Open notebook</button>
+      <button id="new-notebook" class="primary"><span data-icon="plus"></span>New notebook</button>
+      <button id="open-settings" class="icon-btn" title="Settings (Ctrl+,)" aria-label="Open settings" data-icon="settings"></button>
+      <button id="open-help" class="icon-btn" type="button" title="Help" aria-label="Help" popovertarget="help-menu" data-icon="help"></button>
+    </div>
+    <div id="window-controls" class="window-controls" role="group" aria-label="Window controls" hidden>
+      <button id="window-minimize" type="button" title="Minimize" aria-label="Minimize window" data-icon="minimize"></button>
+      <button id="window-maximize" type="button" title="Maximize" aria-label="Maximize window" data-icon="maximize"></button>
+      <button id="window-close" type="button" title="Close" aria-label="Close window" data-icon="close"></button>
+    </div>
+  </header>
+  <div class="workbench">
+    <aside class="activity island" aria-label="Left workspace panels">
+      <button id="toggle-project" class="active" title="Toggle project" aria-label="Toggle project" aria-pressed="true" data-icon="layers"></button>
+      <div class="spacer"></div>
+      <button id="toggle-console" class="active" title="Toggle console" aria-label="Toggle console" aria-pressed="true" data-icon="terminal"></button>
+    </aside>
+    <aside id="project" class="project pane island" aria-label="Project">
+      <div class="pane-title project-title">
+        <button id="project-picker" class="project-picker" title="Switch or open workspace" aria-haspopup="menu" aria-expanded="false">Project<span data-icon="chevron"></span></button>
+        <div class="pane-actions" role="group" aria-label="Project actions">
+          <button id="project-new" class="icon-btn" title="New notebook" aria-label="New notebook" data-icon="plus"></button>
+          <button id="refresh-project" class="icon-btn" title="Refresh project" aria-label="Refresh project" data-icon="refresh"></button>
+          <button id="collapse-project" class="icon-btn" title="Collapse all folders" aria-label="Collapse all folders" data-icon="layers"></button>
+          <button id="hide-project" class="icon-btn" title="Hide project pane" aria-label="Hide project pane" data-icon="minus"></button>
+        </div>
+      </div>
+      <nav id="project-content" aria-label="Project files and libraries"></nav>
+    </aside>
+    <div id="resize-project" class="splitter vertical" role="separator" aria-orientation="vertical" aria-label="Resize project" title="Drag to resize, double-click to reset"></div>
+    <main class="editor island" aria-label="Notebook editor">
+      <nav id="tabs" class="tab-strip" aria-label="Open files"></nav>
+      <div id="toolbar" class="toolbar">
+        <button id="save" class="tool icon-btn" title="Save (Ctrl+S)" aria-label="Save notebook" data-icon="save"></button>
+        <span class="toolbar-divider"></span>
+        <button id="add-code" class="tool"><span data-icon="plus"></span>Code</button>
+        <button id="add-markdown" class="tool"><span data-icon="plus"></span>Markdown</button>
+        <span class="toolbar-divider"></span>
+        <button id="run-all" class="tool run-all"><span data-icon="play"></span>Run all</button>
+        <button id="clear-outputs" class="tool icon-btn" title="Clear all notebook outputs" aria-label="Clear all notebook outputs" data-icon="broom" disabled></button>
+        <button id="interrupt" class="tool icon-btn" title="Interrupt kernel" aria-label="Interrupt kernel" data-icon="stop"></button>
+        <button id="restart" class="tool icon-btn" title="Restart kernel" aria-label="Restart kernel" data-icon="refresh"></button>
+        <div class="spacer"></div>
+        <button id="kernel-picker" class="kernel-picker" title="Choose Python interpreter"><span id="kernel-dot" class="dot"></span><span id="kernel-label">Python 3</span><span data-icon="chevron"></span></button>
+      </div>
+      <div id="editor-scroll" class="editor-scroll" tabindex="-1">
+        <div id="document" class="document"></div>
+      </div>
+    </main>
+    <div id="resize-inspector" class="splitter vertical" role="separator" aria-orientation="vertical" aria-label="Resize inspector" title="Drag to resize, double-click to reset"></div>
+    <aside id="inspector" class="inspector" aria-label="Notebook inspector">
+      <section id="packages-pane" class="pane island" aria-labelledby="packages-heading">
+        <div class="pane-title">
+          <h2 id="packages-heading">Python packages</h2>
+          <div class="pane-actions">
+            <button id="refresh-environment" class="icon-btn" title="Refresh Python environment" aria-label="Refresh Python environment" data-icon="refresh"></button>
+            <button id="hide-packages" class="icon-btn" title="Hide Python packages" aria-label="Hide Python packages" data-icon="minus"></button>
+          </div>
+        </div>
+        <div class="inspection-body">
+          <label class="filter-label"><span data-icon="search"></span><input id="package-filter" type="search" aria-label="Filter packages" placeholder="Filter packages"></label>
+          <div id="package-list" class="inspection-list"></div>
+        </div>
+        <div class="inspector-foot"><span class="dot"></span><span id="environment-label">Local Python environment</span></div>
+      </section>
+      <div id="resize-packages" class="splitter horizontal" role="separator" aria-orientation="horizontal" aria-label="Resize packages and variables" title="Drag to resize, double-click to reset"></div>
+      <section id="variables-pane" class="pane island" aria-labelledby="variables-heading">
+        <div class="pane-title">
+          <h2 id="variables-heading">Jupyter variables</h2>
+          <div class="pane-actions">
+            <button id="refresh-variables" class="icon-btn" title="Refresh variables" aria-label="Refresh variables" data-icon="refresh" disabled></button>
+            <button id="sort-variables" class="icon-btn" title="Sort names descending" aria-label="Sort names descending" data-icon="down"></button>
+            <button id="hide-variables" class="icon-btn" title="Hide Jupyter variables" aria-label="Hide Jupyter variables" data-icon="minus"></button>
+          </div>
+        </div>
+        <div class="inspection-body">
+          <label class="filter-label"><span data-icon="search"></span><input id="variable-filter" type="search" aria-label="Filter variables" placeholder="Filter variables"></label>
+          <div id="variable-list" class="inspection-list"></div>
+        </div>
+      </section>
+    </aside>
+    <aside class="activity activity-right island" aria-label="Right workspace panels">
+      <button id="toggle-packages" class="active" title="Toggle Python packages" aria-label="Toggle Python packages" aria-pressed="true" data-icon="packages"></button>
+      <button id="toggle-variables" class="active" title="Toggle Jupyter variables" aria-label="Toggle Jupyter variables" aria-pressed="true" data-icon="variables"></button>
+    </aside>
+    <div id="resize-console" class="splitter horizontal" role="separator" aria-orientation="horizontal" aria-label="Resize console" title="Drag to resize, double-click to reset"></div>
+    <section id="console" class="console island" aria-label="Python console">
+      <div class="console-head">
+        <span class="console-title"><span data-icon="terminal"></span>Python console</span>
+        <div class="spacer"></div>
+        <button id="clear-console" class="icon-btn" title="Clear console" aria-label="Clear console" data-icon="trash"></button>
+        <button id="hide-console" class="icon-btn" title="Hide console" aria-label="Hide console" data-icon="minus"></button>
+      </div>
+      <div id="console-log" class="console-log" aria-live="polite"></div>
+      <form id="console-form"><label for="console-input" aria-label="Python expression">❯</label><input id="console-input" type="text" autocomplete="off" spellcheck="false" placeholder="Enter a Python expression"></form>
+    </section>
+  </div>
+  <footer class="statusbar">
+    <div><span data-icon="notebook"></span><span id="status-file">customer_orders.ipynb</span></div>
+    <div class="spacer"></div>
+    <span id="notice" role="status" aria-live="polite"></span>
+    <button id="status-lsp" class="status-lsp" type="button" title="Python Language Server"></button>
+    <span id="status-cell"></span>
+    <div><span class="dot"></span><span id="status-kernel">Kernel stopped</span></div>
+  </footer>
+  <dialog id="close-dialog"><form method="dialog">
+    <h2>Discard unsaved changes?</h2>
+    <p>Save the affected notebooks before closing to keep your edits and outputs.</p>
+    <div class="dialog-actions"><button value="cancel" autofocus>Cancel</button><button value="discard" class="danger">Discard</button></div>
+  </form></dialog>
+  <dialog id="kernel-dialog"><form method="dialog">
+    <div class="dialog-head">
+      <h2>Python interpreter</h2>
+      <button id="refresh-kernels" type="button" class="icon-btn" title="Refresh environments" aria-label="Refresh environments" data-icon="refresh"></button>
+    </div>
+    <p id="kernel-details"></p>
+    <div id="kernel-list" class="kernel-list" role="listbox" aria-label="Discovered Python interpreters"></div>
+    <div class="dialog-actions"><button value="cancel" autofocus>Cancel</button><button value="default">Use default</button><button value="browse" class="primary">Browse</button></div>
+  </form></dialog>
+  <div id="help-menu" popover aria-label="Help">
+    <button id="open-about" class="workspace-menu-action" type="button">About PyXPL</button>
+    <button id="check-updates" class="workspace-menu-action" type="button">Check for Updates…</button>
+  </div>
+  <dialog id="about-dialog" aria-labelledby="about-title"><form method="dialog">
+    <div class="dialog-head">
+      <img src="pyxpl-icon.png" width="40" height="40" alt="">
+      <div class="about-identity">
+        <h2 id="about-title">PyXPL</h2>
+        <p id="about-version" role="status"></p>
+      </div>
+    </div>
+    <p>A desktop workbench for running and editing local Jupyter notebooks.</p>
+    <div class="dialog-actions">
+      <button id="about-check-updates" type="button">Check for Updates…</button>
+      <button type="submit" autofocus>Close</button>
+    </div>
+  </form></dialog>
+  <dialog id="settings-dialog"><form method="dialog">
+    <div class="dialog-head">
+      <h2>Settings</h2>
+      <button type="submit" value="close" class="icon-btn" title="Close settings" aria-label="Close settings" data-icon="close"></button>
+    </div>
+    <div class="settings-shell">
+      <nav class="settings-nav" role="tablist" aria-label="Settings categories">
+        <button type="button" class="settings-tab active" role="tab" aria-selected="true" data-settings-tab="appearance">Appearance</button>
+        <button type="button" class="settings-tab" role="tab" aria-selected="false" data-settings-tab="editor">Editor</button>
+        <button type="button" class="settings-tab" role="tab" aria-selected="false" data-settings-tab="layout">Layout</button>
+      </nav>
+      <div class="settings-content">
+        <section class="settings-group" role="tabpanel" data-settings-panel="appearance">
+          <h3>Appearance</h3>
+          <label class="setting-row">
+            <span>Theme</span>
+            <select id="setting-theme">
+              <option value="dark">Dark (Default)</option>
+              <option value="darker">Darker</option>
+              <option value="light">Light</option>
+            </select>
+          </label>
+          <label class="setting-row">
+            <span>UI font face</span>
+            <select id="setting-ui-font" class="setting-font">
+              <option>Inter</option>
+            </select>
+          </label>
+          <label class="setting-row">
+            <span>UI font size</span>
+            <div class="setting-range"><input id="setting-ui-size" type="range" min="11" max="15" step="1"><span id="setting-ui-size-val">12px</span></div>
+          </label>
+          <label class="setting-row">
+            <span>Editor font face</span>
+            <select id="setting-code-font" class="setting-font">
+              <option>JetBrains Mono</option>
+            </select>
+          </label>
+          <label class="setting-row">
+            <span>Editor font size</span>
+            <div class="setting-range"><input id="setting-code-size" type="range" min="11" max="18" step="1"><span id="setting-code-size-val">12px</span></div>
+          </label>
+          <label class="setting-row">
+            <span>Editor line height</span>
+            <div class="setting-range"><input id="setting-line-height" type="range" min="1.4" max="2.0" step="0.05"><span id="setting-line-height-val">1.65</span></div>
+          </label>
+        </section>
+        <section class="settings-group" role="tabpanel" data-settings-panel="editor" hidden>
+          <h3>Editor</h3>
+          <label class="setting-row">
+            <span>Accept autocomplete with</span>
+            <select id="setting-completion-key">
+              <option value="Tab">Tab</option>
+              <option value="Enter">Enter</option>
+            </select>
+          </label>
+          <label class="setting-row">
+            <span>Show line numbers</span>
+            <input id="setting-line-numbers" type="checkbox">
+          </label>
+          <label class="setting-row">
+            <span>Word wrap in code cells</span>
+            <input id="setting-word-wrap" type="checkbox">
+          </label>
+          <label class="setting-row">
+            <span>Tab size</span>
+            <select id="setting-tab-size">
+              <option value="2">2 spaces</option>
+              <option value="4">4 spaces</option>
+            </select>
+          </label>
+          <div class="setting-row">
+            <div>
+              <span>Python language server</span>
+              <div id="setting-lsp-status" class="setting-hint">Checking…</div>
+            </div>
+            <button id="install-lsp" type="button" class="setting-btn">Install ty</button>
+          </div>
+        </section>
+        <section class="settings-group" role="tabpanel" data-settings-panel="layout" hidden>
+          <h3>Layout</h3>
+          <div class="setting-row">
+            <span>Panel sizes</span>
+            <button id="reset-layout" type="button" class="setting-btn">Reset panels</button>
+          </div>
+        </section>
+      </div>
+    </div>
+    <div class="dialog-actions">
+      <button id="reset-settings" type="button">Reset defaults</button>
+      <div class="spacer"></div>
+      <button value="close" class="primary" autofocus>Done</button>
+    </div>
+  </form></dialog>
+  <dialog id="command-palette" class="command-palette" aria-label="Command palette">
+    <div class="palette-search">
+      <span data-icon="search"></span>
+      <input id="palette-input" type="text" autocomplete="off" spellcheck="false" placeholder="Type a command…">
+    </div>
+    <div id="palette-list" class="palette-list" role="listbox" aria-label="Commands"></div>
+  </dialog>
+  <div id="context-menu" class="context-menu" role="menu" hidden></div>
+  <dialog id="output-value-dialog" aria-labelledby="output-value-title">
+    <form method="dialog" class="dialog-head">
+      <h2 id="output-value-title">Cell value</h2>
+      <button class="icon-btn" title="Close value viewer" aria-label="Close value viewer" data-icon="close" autofocus></button>
+    </form>
+    <div id="output-value-tree" aria-label="Structured value" hidden></div>
+    <details id="output-value-source" open>
+      <summary>Raw value</summary>
+      <pre id="output-value-text" tabindex="0"></pre>
+    </details>
+    <div class="dialog-actions"><button type="button" id="copy-output-value">Copy value</button></div>
+  </dialog>
+  <dialog id="variable-dataframe-dialog" aria-labelledby="variable-dataframe-title">
+    <form method="dialog" class="dialog-head">
+      <h2 id="variable-dataframe-title"></h2>
+      <button class="icon-btn" title="Close dataframe viewer" aria-label="Close dataframe viewer" data-icon="close" autofocus></button>
+    </form>
+    <div id="variable-dataframe-output" aria-live="polite"></div>
+  </dialog>
+  <div id="workspace-menu" class="workspace-menu" role="menu" aria-label="Workspaces" hidden></div>
+</body>
+</html>

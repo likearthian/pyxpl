@@ -1,0 +1,750 @@
+import {$, element, icon, iconButton} from "../../components/dom.js";
+import {call} from "../api/workbench.js";
+import {defaultBook, id, newCell} from "../notebook/model.js";
+import {sampleBook, sampleReadme, sampleRows, sampleVariables} from "../notebook/sample.js";
+import {togglePanel} from "../settings/layout.js";
+import {basename} from "../text.js";
+import {handle, report} from "../workbench/notifications.js";
+
+export function createWorkspace(state, features, view) {
+  const tabs = [];
+  const folders = new Map();
+  const expanded = new Set();
+  const projectBranches = new Set(["workspace", "libraries", "interpreter"]);
+
+  let projectFileRequest = 0;
+
+  let projectWatchRequest = 0;
+  let projectRefreshRequest = 0;
+
+  let closeResolver;
+  let opening = false;
+
+  function notebookTab(book, name, file = {}) {
+    return {
+      id: id(), kind: "notebook", book, name, path: file.path || "", folder: file.folder || "",
+      revision: file.revision || "", change: 0, saved: 0, selected: file.example ? 1 : 0,
+      markdownEdit: -1, variables: file.example ? sampleVariables : [], snapshot: Boolean(file.example),
+      environment: null, python: "", status: "stopped", busy: false, console: [], history: [],
+      scroll: 0, example: Boolean(file.example),
+    };
+  }
+
+  function hasChanges(tab) {
+    return tab.kind === "notebook" && tab.change !== tab.saved;
+  }
+
+  function updateUnsaved() {
+    const dirty = tabs.some(hasChanges);
+    if (window.mygo && updateUnsaved.last !== dirty) {
+      updateUnsaved.last = dirty;
+      call("SetUnsaved", dirty).catch(handle);
+    }
+  }
+
+  function edit(tab) {
+    tab.temporary = false;
+    tab.change++;
+    renderTabs();
+    view.updateStatus();
+    updateUnsaved();
+    features.editor.scheduleLSPSync(tab);
+  }
+
+  function activate(tab) {
+    if (state.active === tab) return;
+    if (state.active) {
+      state.active.scroll = $("editor-scroll").scrollTop;
+      if (state.active.kind === "notebook") state.active.consoleDraft = $("console-input").value;
+    }
+    state.active = tab;
+    if (state.active?.kind === "notebook") state.projectNotebook = state.active;
+    $("console-input").value = state.active?.consoleDraft || "";
+    view.render();
+    $("editor-scroll").scrollTop = state.active?.scroll || 0;
+    if (state.active?.kind === "notebook" && !state.active.environment) features.kernel.loadEnvironment(state.active);
+    features.editor.refreshLSPStatus();
+  }
+
+  function addTab(tab, temporary = false) {
+    tab.temporary = temporary;
+    const reusable = temporary ? tabs.find((item) => item.temporary) : null;
+    if (reusable && !hasChanges(reusable) && !reusable.busy && !reusable.saving) {
+      tabs.splice(tabs.indexOf(reusable), 1, tab);
+      releaseTab(reusable);
+    } else {
+      if (reusable) reusable.temporary = false;
+      tabs.push(tab);
+    }
+    activate(tab);
+  }
+
+  function showFileTab(tab, temporary) {
+    if (!temporary && tab.temporary) {
+      tab.temporary = false;
+      if (tab === state.active) renderTabs();
+    }
+    activate(tab);
+  }
+
+  function newNotebook() {
+    const book = defaultBook();
+    book.cells.push(newCell("code"));
+    const name = "Untitled-" + (tabs.filter((tab) => tab.name.startsWith("Untitled-")).length + 1) + ".ipynb";
+    const tab = notebookTab(book, name, {folder: state.project.path});
+    tab.change++;
+    addTab(tab);
+    updateUnsaved();
+    features.cells.focusCell(0);
+  }
+
+  async function openNotebook(path, temporary = false, isCurrent = () => true) {
+    const existing = tabs.find((tab) => tab.path === path);
+    if (existing) return showFileTab(existing, temporary);
+    const file = await call("Open", path);
+    if (!isCurrent()) return;
+    const opened = tabs.find((tab) => tab.path === file.path);
+    if (opened) return showFileTab(opened, temporary);
+    const tab = notebookTab(file.notebook, file.name, file);
+    if (!state.project.path) await setProject(file.folder, tab, temporary);
+    else addTab(tab, temporary);
+  }
+
+  async function openPreview(entry, temporary, isCurrent) {
+    const existing = tabs.find((tab) => tab.path === entry.path);
+    if (existing) return showFileTab(existing, temporary);
+    let preview;
+    if (entry.path === "example-csv") preview = {...entry, rows: sampleRows};
+    else if (entry.path === "example-readme") preview = {...entry, text: sampleReadme};
+    else preview = await call("Preview", entry.path);
+    if (!isCurrent()) return;
+    const opened = tabs.find((tab) => tab.path === preview.path);
+    if (opened) return showFileTab(opened, temporary);
+    addTab({id: id(), kind: "preview", ...preview, scroll: 0}, temporary);
+  }
+
+  async function openProjectFile(entry, book, temporary) {
+    const request = ++projectFileRequest;
+    const workspace = state.project;
+    const isCurrent = () => workspace === state.project && (!temporary || request === projectFileRequest);
+    try {
+      if (entry.path === "example-notebook") {
+        const sample = tabs.find((tab) => tab.example && !tab.path);
+        if (sample) showFileTab(sample, temporary);
+        else addTab(notebookTab(sampleBook(), entry.name, {example: true}), temporary);
+      } else if (book) await openNotebook(entry.path, temporary, isCurrent);
+      else await openPreview(entry, temporary, isCurrent);
+    } catch (error) {
+      if (isCurrent()) handle(error);
+    }
+  }
+
+  async function choose(kind) {
+    if (opening) return;
+    opening = true;
+    try {
+      const path = await call("Pick", kind, state.project.path);
+      if (path && kind === "folder") await setProject(path);
+      if (path && kind === "notebook") await openNotebook(path);
+    } catch (error) {
+      handle(error);
+    } finally {
+      opening = false;
+    }
+  }
+
+  async function setProject(folder, initialTab = null, temporary = false) {
+    if (state.project.path && state.project.path.toLowerCase() === folder.toLowerCase()) {
+      recordWorkspace(state.project.path);
+      return refreshProject();
+    }
+
+    const current = state.project;
+    const files = await call("Files", folder);
+    if (state.project !== current) return;
+    if (await switchProject({path: folder, name: basename(folder)}, files || [], initialTab, temporary)) {
+      recordWorkspace(folder);
+    }
+  }
+
+  async function switchProject(next, files, initialTab, temporary = false) {
+    const current = state.project;
+    const maySwitch = () => {
+      if (state.project !== current) return false;
+      if (!tabs.some((tab) => tab.busy || tab.saving)) return true;
+      report("Wait for the current operation or interrupt the kernel before switching workspaces.");
+      return false;
+    };
+    if (!maySwitch()) return false;
+    if (tabs.some(hasChanges)) {
+      if (!(await confirmDiscard()) || !maySwitch()) return false;
+    }
+
+    // Release notebook resources against the workspace they were opened in.
+    for (const tab of tabs.splice(0)) releaseTab(tab);
+    state.projectNotebook = null;
+    folders.clear();
+    expanded.clear();
+    projectBranches.clear();
+    for (const branch of ["workspace", "libraries", "interpreter"]) projectBranches.add(branch);
+    if (next.path) folders.set(next.path, files);
+    if (next.example) expanded.add("example-data");
+    state.project = next;
+    watchProject(next);
+
+    if (initialTab) addTab(initialTab, temporary);
+    else if (state.active) activate(null);
+    else view.render();
+    updateUnsaved();
+    return true;
+  }
+
+  async function saveNotebook(as = false) {
+    const tab = state.active;
+    if (tab?.kind !== "notebook" || tab.saving) return;
+    tab.saving = true;
+    try {
+      const path = as || !tab.path ? await call("PickSave", tab.folder || state.project.path, tab.name) : tab.path;
+      if (!path) return;
+      const savedChange = tab.change;
+      const revision = path === tab.path ? tab.revision : "";
+      const file = await call("Save", path, revision, JSON.stringify(tab.book, null, 1) + "\n");
+      Object.assign(tab, {path: file.path, name: file.name, folder: file.folder, revision: file.revision, saved: savedChange});
+      renderTabs();
+      view.updateStatus();
+      updateUnsaved();
+      report("Saved " + tab.name);
+      await refreshProject();
+    } catch (error) {
+      handle(error);
+    } finally {
+      tab.saving = false;
+    }
+  }
+
+  function confirmDiscard() {
+    if (closeResolver) return Promise.resolve(false);
+    $("close-dialog").returnValue = "";
+    $("close-dialog").showModal();
+    return new Promise((resolve) => { closeResolver = resolve; });
+  }
+
+  async function closeTab(tab) {
+    if (tab.busy || tab.saving) return report("Wait for the current operation or interrupt the kernel.");
+    if (hasChanges(tab) && !(await confirmDiscard())) return;
+    const index = tabs.indexOf(tab);
+    if (index < 0) return;
+    tabs.splice(index, 1);
+    releaseTab(tab);
+    if (tab === state.active) activate(tabs[index] || tabs[index - 1] || null);
+    else {
+      renderTabs();
+      renderProject();
+    }
+    updateUnsaved();
+  }
+
+  function releaseTab(tab) {
+    if (state.projectNotebook === tab) state.projectNotebook = tabs.findLast((item) => item.kind === "notebook") || null;
+    if (tab.kind === "notebook") {
+      call("StopKernel", tab.id).catch(handle);
+      call("LSPCloseDoc", tab.id, tab.folder || state.project.path).catch(() => {});
+    }
+  }
+
+  async function watchProject(workspace) {
+    const request = ++projectWatchRequest;
+    try {
+      await call("WatchProject", workspace.path, request);
+      // Catch changes between the initial listing and the watch becoming ready.
+      if (state.project === workspace && workspace.path) await refreshProject(true);
+    } catch (error) {
+      if (state.project === workspace) handle(error);
+    }
+  }
+
+  function expandedProjectFolders(path, paths = []) {
+    paths.push(path);
+    for (const entry of folders.get(path) || []) {
+      if (entry.dir && expanded.has(entry.path)) expandedProjectFolders(entry.path, paths);
+    }
+    return paths;
+  }
+
+  async function refreshProject(watch = false) {
+    if (!state.project.path) return renderProject();
+    const workspace = state.project;
+    const request = ++projectRefreshRequest;
+    const paths = watch ? expandedProjectFolders(workspace.path) : [workspace.path, ...expanded];
+    const results = await Promise.all(paths.map(async (path) => [path, await call("Files", path).catch(() => null)]));
+    if (state.project !== workspace || request !== projectRefreshRequest) return;
+    let changed = false;
+    for (const [path, entries] of results) {
+      if (path !== workspace.path && !expanded.has(path)) continue;
+      const next = entries || [];
+      if (JSON.stringify(folders.get(path)) === JSON.stringify(next)) continue;
+      folders.set(path, next);
+      changed = true;
+    }
+    if (changed || !watch) renderProject();
+  }
+
+  function projectRow({key, name, glyph, detail, open, selected, action, pin}, depth) {
+    const button = element("button", "tree-row");
+    button.type = "button";
+    button.dataset.projectRow = key;
+    button.style.setProperty("--depth", depth);
+    button.title = detail ? name + " · " + detail : name;
+    button.classList.toggle("active", Boolean(selected));
+    if (selected) button.setAttribute("aria-current", "true");
+
+    const arrow = element("span", "tree-arrow");
+    if (open !== undefined) {
+      button.setAttribute("aria-expanded", open);
+      icon(arrow, open ? "chevron" : "right");
+    }
+
+    button.append(arrow, icon(element("span", "tree-icon tree-icon-" + glyph), glyph),
+      element("span", "tree-label", name));
+    if (detail) button.append(element("span", "tree-detail", detail));
+    button.onclick = action;
+    button.ondblclick = pin || null;
+    return button;
+  }
+
+  function treeEntry(entry, depth, group) {
+    const open = expanded.has(entry.path);
+    const book = entry.path === "example-notebook" || /\.ipynb$/i.test(entry.name);
+    const glyph = entry.dir ? "folder" : book ? "notebook"
+      : /\.(csv|tsv)$/i.test(entry.name) ? "table"
+      : /\.json$/i.test(entry.name) ? "variables" : "file";
+    return projectRow({
+      key: group + ":" + entry.path,
+      name: entry.name,
+      glyph,
+      detail: entry.detail,
+      open: entry.dir ? open : undefined,
+      selected: (state.active?.path && state.active.path === entry.path) || (state.active?.example && !state.active.path && entry.path === "example-notebook"),
+      pin: entry.dir ? null : () => openProjectFile(entry, book, false),
+      action: async (event) => {
+        if (!entry.dir) {
+          if (event.detail < 2) await openProjectFile(entry, book, true);
+          return;
+        }
+        try {
+          if (open) expanded.delete(entry.path);
+          else {
+            const workspace = state.project;
+            if (!folders.has(entry.path) || (group === "workspace" && state.project.path)) {
+              const entries = await call("Files", entry.path);
+              if (state.project !== workspace) return;
+              folders.set(entry.path, entries || []);
+            }
+            expanded.add(entry.path);
+          }
+          renderProject();
+        } catch (error) {
+          handle(error);
+        }
+      },
+    }, depth);
+  }
+
+  function renderProject() {
+    $("workspace-name").textContent = state.project.name;
+    const body = $("project-content");
+    const focused = body.contains(document.activeElement) ? document.activeElement.dataset.projectRow : null;
+    const scroll = body.scrollTop;
+    const content = document.createDocumentFragment();
+
+    function branch(key, name, glyph, depth, detail) {
+      const open = projectBranches.has(key);
+      const row = projectRow({key, name, glyph, detail, open, action: () => {
+        if (open) projectBranches.delete(key);
+        else projectBranches.add(key);
+        renderProject();
+      }}, depth);
+      row.classList.add("tree-branch");
+      content.append(row);
+      return open;
+    }
+
+    function append(entries, depth, group) {
+      for (const entry of entries || []) {
+        content.append(treeEntry(entry, depth, group));
+        if (entry.dir && expanded.has(entry.path)) {
+          append(folders.get(entry.path), depth + 1, group);
+        }
+      }
+    }
+
+    if (!state.project.path && !state.project.example) {
+      content.append(element("p", "tree-hint", "Open a folder to browse its files."));
+    } else if (branch("workspace", state.project.name, "folder", 0, state.project.path)) {
+      if (state.project.example) {
+        folders.set("example-data", [{name: "orders.csv", path: "example-csv"}]);
+        append([
+          {name: "customer_orders.ipynb", path: "example-notebook"},
+          {name: "data", path: "example-data", dir: true},
+          {name: "README.md", path: "example-readme"},
+        ], 1, "workspace");
+      } else if (folders.get(state.project.path)?.length) {
+        append(folders.get(state.project.path), 1, "workspace");
+      } else {
+        content.append(element("p", "tree-hint", "This folder is empty."));
+      }
+    }
+
+    const notebook = state.projectNotebook;
+    if (branch("libraries", "External Libraries", "packages", 0)) {
+      const environment = notebook?.environment;
+      if (environment?.python) {
+        const label = environment.env || (environment.version ? "Python " + environment.version : "Python");
+        if (branch("interpreter", label, "terminal", 1, environment.python)) {
+          const roots = (environment.libraryRoots || []).map(({path, kind}) => ({
+            path, name: basename(path), dir: true, detail: kind,
+          }));
+          append(roots, 2, "libraries");
+          if (!roots.length) content.append(element("p", "tree-hint", "No library folders found."));
+        }
+      } else {
+        const hint = notebook?.environmentLoading ? "Loading Python environment…" : notebook
+          ? "Select a Python interpreter to browse libraries." : "Open a notebook to browse its libraries.";
+        content.append(element("p", "tree-hint", hint));
+      }
+    }
+
+    if (branch("scratches", "Scratches and Consoles", "terminal", 0)) {
+      for (const tab of tabs.filter((item) => item.kind === "notebook" && !item.path && !item.example)) {
+        content.append(projectRow({key: "scratch:" + tab.id, name: tab.name, glyph: "notebook",
+          selected: tab === state.active, action: () => activate(tab)}, 1));
+      }
+      if (notebook) content.append(projectRow({key: "console", name: "Python console", glyph: "terminal", action: () => {
+        if (state.active !== notebook) activate(notebook);
+        togglePanel("console", true);
+        $("console-input").focus();
+      }}, 1));
+      else content.append(element("p", "tree-hint", "Open a notebook to use its console."));
+    }
+
+    // Keep file rows mounted across activation so WebView can deliver a double-click.
+    const rows = new Map(Array.from(body.children, (row) => [row.dataset.projectRow, row]));
+    let current = body.firstElementChild;
+    for (const next of Array.from(content.children)) {
+      const row = next.dataset.projectRow ? rows.get(next.dataset.projectRow) || next : next;
+      if (row !== next) {
+        for (const name of row.getAttributeNames()) {
+          if (!next.hasAttribute(name)) row.removeAttribute(name);
+        }
+        for (const {name, value} of next.attributes) {
+          if (row.getAttribute(name) !== value) row.setAttribute(name, value);
+        }
+        if (row.innerHTML !== next.innerHTML) row.replaceChildren(...next.childNodes);
+        row.onclick = next.onclick;
+        row.ondblclick = next.ondblclick;
+      }
+      if (row !== current) body.insertBefore(row, current);
+      current = row.nextElementSibling;
+    }
+    while (current) {
+      const after = current.nextElementSibling;
+      current.remove();
+      current = after;
+    }
+    body.scrollTop = scroll;
+    if (focused) Array.from(body.querySelectorAll("[data-project-row]"))
+      .find((row) => row.dataset.projectRow === focused)?.focus({preventScroll: true});
+  }
+
+  function renderTabs() {
+    const strip = $("tabs");
+    const focused = strip.contains(document.activeElement) ? document.activeElement.dataset.tabControl : null;
+    strip.replaceChildren();
+    for (const tab of tabs) {
+      const item = element("div", "tab" + (tab === state.active ? " active" : "") + (tab.temporary ? " temporary" : ""));
+      const open = element("button");
+      open.dataset.tabControl = tab.id + "open";
+      open.title = tab.temporary ? (tab.path || tab.name) + " · Temporary preview" : tab.path || tab.name;
+      if (tab === state.active) open.setAttribute("aria-current", "page");
+      open.append(icon(element("span", "tab-icon"), tab.kind === "notebook" ? "notebook" : "file"), element("span", "", tab.name));
+      open.onclick = () => activate(tab);
+      item.append(open);
+      if (hasChanges(tab)) {
+        const dirty = element("span", "dot dirty");
+        dirty.title = "Unsaved changes";
+        dirty.setAttribute("aria-label", "Unsaved changes");
+        item.append(dirty);
+      }
+      const close = iconButton("close", "Close " + tab.name, () => closeTab(tab), "close-tab");
+      close.dataset.tabControl = tab.id + "close";
+      item.append(close);
+      strip.append(item);
+    }
+    if (focused) strip.querySelector('[data-tab-control="' + focused + '"]')?.focus({preventScroll: true});
+  }
+
+  function header(name, detail, glyph) {
+    const top = element("header", "doc-header");
+    const labels = element("div");
+    labels.append(element("h1", "", name), element("p", "", detail));
+    top.append(icon(element("span", "doc-icon"), glyph), labels);
+    return top;
+  }
+
+  function renderDocument() {
+    features.editor.destroyEditors();
+    const root = $("document");
+    root.replaceChildren();
+    if (!state.active) {
+      const empty = element("div", "empty-editor");
+      empty.append(element("h1", "", "Open a notebook"), element("p", "", "Open an .ipynb file or start a new notebook."));
+      const button = element("button", "primary", "New notebook");
+      button.onclick = newNotebook;
+      empty.append(button);
+      root.append(empty);
+      return;
+    }
+    if (state.active.kind === "preview") {
+      root.append(header(state.active.name, state.active.truncated ? "File preview · truncated" : "File preview", state.active.rows ? "table" : "file"));
+      if (state.active.rows?.length) root.append(previewTable(state.active.rows));
+      else root.append(element("pre", "preview-text", state.active.text || "This file is empty."));
+      return;
+    }
+    const book = state.active.book;
+    const cells = element("div", "cells");
+    for (const [index, cell] of book.cells.entries()) cells.append(features.cells.renderCell(cell, index));
+    if (!book.cells.length) cells.append(element("div", "empty", "Add a code or Markdown cell to begin."));
+    root.append(cells);
+    view.updateStatus();
+  }
+
+  function previewTable(rows) {
+    const wrapper = element("div", "preview-scroll");
+    const table = element("table", "file-table");
+    const head = table.createTHead().insertRow();
+    for (const column of rows[0]) head.append(element("th", "", column));
+    const body = table.createTBody();
+    for (const row of rows.slice(1)) {
+      const tr = body.insertRow();
+      for (const value of row) tr.append(element("td", "", value));
+    }
+    wrapper.append(table);
+    return wrapper;
+  }
+
+  const workspaceStorageKey = "pyxpl:workspaces";
+  const lastProjectStorageKey = "pyxpl:last-project";
+
+  function loadWorkspaces() {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(workspaceStorageKey) || "[]");
+      if (!Array.isArray(parsed)) return [];
+      return parsed
+        .filter((entry) => entry && typeof entry.path === "string" && entry.path.trim())
+        .map((entry) => ({path: entry.path, pinned: !!entry.pinned, lastOpened: Number(entry.lastOpened) || 0}));
+    } catch {
+      return [];
+    }
+  }
+
+  function saveWorkspaces(list) {
+    try { localStorage.setItem(workspaceStorageKey, JSON.stringify(list)); } catch {}
+  }
+
+  function sortedWorkspaces(list) {
+    return [...list].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.lastOpened - a.lastOpened);
+  }
+
+  function recordWorkspace(path) {
+    if (!path) return;
+    try { localStorage.setItem(lastProjectStorageKey, path); } catch {}
+    const list = loadWorkspaces();
+    const key = path.toLowerCase();
+    const existing = list.find((entry) => entry.path.toLowerCase() === key);
+    if (existing) {
+      existing.path = path;
+      existing.lastOpened = Date.now();
+    } else {
+      list.push({path, pinned: false, lastOpened: Date.now()});
+    }
+    const pinned = list.filter((entry) => entry.pinned);
+    const recent = list.filter((entry) => !entry.pinned).sort((a, b) => b.lastOpened - a.lastOpened).slice(0, 20);
+    saveWorkspaces([...pinned, ...recent]);
+  }
+
+  function setupWorkspaceMenu() {
+    const triggers = [$("open-folder"), $("project-picker")];
+    const menu = $("workspace-menu");
+
+    const hide = () => {
+      if (menu.hidden) return;
+      menu.hidden = true;
+      menu.replaceChildren();
+      for (const trigger of triggers) trigger.setAttribute("aria-expanded", "false");
+    };
+
+    const renderMenu = () => {
+      menu.replaceChildren();
+      const openBtn = element("button", "workspace-menu-action");
+      openBtn.type = "button";
+      openBtn.setAttribute("role", "menuitem");
+      openBtn.append(icon(element("span"), "folder"), element("span", "", "Open folder…"));
+      openBtn.onclick = () => {
+        hide();
+        choose("folder");
+      };
+      const exampleBtn = element("button", "workspace-menu-action");
+      exampleBtn.type = "button";
+      exampleBtn.setAttribute("role", "menuitem");
+      exampleBtn.append(icon(element("span"), "notebook"), element("span", "", "Open example workspace"));
+      exampleBtn.onclick = async () => {
+        hide();
+        const sample = tabs.find((tab) => tab.example && !tab.path);
+        const exampleTab = () => notebookTab(sampleBook(), "customer_orders.ipynb", {example: true});
+        if (state.project.example) {
+          if (sample) showFileTab(sample, false);
+          else addTab(exampleTab());
+          return;
+        }
+        await switchProject({path: "", name: "Example workspace", example: true}, [], exampleTab());
+      };
+      menu.append(openBtn, exampleBtn, element("div", "context-sep"));
+
+      const list = sortedWorkspaces(loadWorkspaces());
+      const container = element("div", "workspace-menu-list");
+      if (!list.length) {
+        container.append(element("div", "workspace-menu-empty", "No recent workspaces."));
+      } else {
+        for (const entry of list) {
+          const isCurrent = Boolean(state.project.path && state.project.path.toLowerCase() === entry.path.toLowerCase());
+          const row = element("div", "workspace-item" + (isCurrent ? " active" : ""));
+
+          const openItem = element("button", "workspace-item-open");
+          openItem.type = "button";
+          openItem.setAttribute("role", "menuitem");
+          openItem.title = entry.path;
+          openItem.append(element("span", "workspace-item-name", basename(entry.path)), element("span", "workspace-item-path", entry.path));
+          openItem.onclick = async () => {
+            hide();
+            try {
+              await setProject(entry.path);
+            } catch (error) {
+              handle(error);
+            }
+          };
+
+          const actions = element("div", "workspace-item-actions");
+          const pinBtn = iconButton("pin", entry.pinned ? "Unpin workspace" : "Pin to top", (event) => {
+            event.stopPropagation();
+            const current = loadWorkspaces();
+            const target = current.find((item) => item.path.toLowerCase() === entry.path.toLowerCase());
+            if (target) {
+              target.pinned = !target.pinned;
+              saveWorkspaces(current);
+              renderMenu();
+            }
+          }, "workspace-item-btn" + (entry.pinned ? " pinned" : ""));
+          pinBtn.setAttribute("aria-pressed", String(entry.pinned));
+
+          const removeBtn = iconButton("close", "Remove from list", (event) => {
+            event.stopPropagation();
+            const remaining = loadWorkspaces().filter((item) => item.path.toLowerCase() !== entry.path.toLowerCase());
+            saveWorkspaces(remaining);
+            renderMenu();
+          }, "workspace-item-btn remove");
+
+          actions.append(pinBtn, removeBtn);
+          row.append(openItem, actions);
+          container.append(row);
+        }
+      }
+      menu.append(container);
+    };
+
+    const open = (trigger) => {
+      renderMenu();
+      menu.hidden = false;
+      trigger.setAttribute("aria-expanded", "true");
+      const anchor = trigger.getBoundingClientRect();
+      const rect = menu.getBoundingClientRect();
+      const x = Math.min(anchor.left, window.innerWidth - rect.width - 6);
+      const y = Math.min(anchor.bottom + 4, window.innerHeight - rect.height - 6);
+      menu.style.left = Math.max(6, x) + "px";
+      menu.style.top = Math.max(6, y) + "px";
+    };
+
+    for (const trigger of triggers) trigger.onclick = () => {
+      const alreadyOpen = trigger.getAttribute("aria-expanded") === "true";
+      hide();
+      if (!alreadyOpen) open(trigger);
+    };
+
+    document.addEventListener("pointerdown", (event) => {
+      if (!menu.hidden && !menu.contains(event.target) && !triggers.some((trigger) => trigger.contains(event.target))) hide();
+    });
+    document.addEventListener("keydown", (event) => {
+      if (!menu.hidden && event.key === "Escape") {
+        event.preventDefault();
+        hide();
+      }
+    });
+    window.addEventListener("blur", hide);
+    window.addEventListener("resize", hide);
+  }
+
+  function updateStatus() {
+    $("save").disabled = state.active?.kind !== "notebook";
+    $("status-file").textContent = state.active?.name || "No file open";
+  }
+
+  function updateRestartBlocker() {
+    if (tabs.some((tab) => tab.busy || tab.saving)) return "Finish running or saving notebooks before restarting to update.";
+    if (tabs.some(hasChanges)) return "Save your notebooks before restarting to update.";
+    return "";
+  }
+
+  function setup() {
+    window.requestWorkbenchClose = async () => {
+      if (!tabs.some(hasChanges) || await confirmDiscard()) await call("CloseWindow");
+    };
+
+    $("open-notebook").onclick = () => choose("notebook");
+    $("new-notebook").onclick = newNotebook;
+    $("save").onclick = () => saveNotebook();
+
+    $("refresh-project").onclick = () => refreshProject();
+    $("project-new").onclick = newNotebook;
+    $("collapse-project").onclick = () => {
+      expanded.clear();
+      projectBranches.clear();
+      renderProject();
+    };
+
+    $("close-dialog").onclose = () => {
+      const resolve = closeResolver;
+      closeResolver = null;
+      resolve?.($("close-dialog").returnValue === "discard");
+    };
+
+    setupWorkspaceMenu();
+    window.mygo.on("pyxpl:project-files-changed", (request) => {
+      if (request === projectWatchRequest && state.project.path) refreshProject(true).catch(handle);
+    });
+    call("InitialPath").then(async (path) => {
+      if (path) {
+        if (/\.ipynb$/i.test(path)) await openNotebook(path);
+        else await setProject(path);
+        return;
+      }
+      let lastProject;
+      try { lastProject = localStorage.getItem(lastProjectStorageKey); } catch {}
+      lastProject ||= loadWorkspaces().sort((a, b) => b.lastOpened - a.lastOpened)[0]?.path;
+      if (lastProject && !state.project.path && !state.project.example) await setProject(lastProject);
+    }).catch(handle);
+  }
+
+  return {
+    tabs, activate, choose, closeTab, edit, newNotebook, refreshProject,
+    renderDocument, renderProject, renderTabs, saveNotebook, setup, updateRestartBlocker, updateStatus,
+  };
+}
