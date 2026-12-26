@@ -175,6 +175,9 @@ func (w *Workspace) Save(path, expected, source string) (NotebookFile, error) {
 	if err != nil {
 		return NotebookFile{}, err
 	}
+	if canonical, err := filepath.EvalSymlinks(path); err == nil {
+		path = canonical
+	}
 	return NotebookFile{Path: path, Name: filepath.Base(path), Folder: filepath.Dir(path), Revision: revision(data)}, nil
 }
 

@@ -5,6 +5,7 @@ import (
 	"io/fs"
 
 	"github.com/likearthian/pyxpl/backend/gateway"
+	"github.com/likearthian/pyxpl/backend/internal/aiedit"
 	"github.com/likearthian/pyxpl/backend/internal/python"
 	"github.com/likearthian/pyxpl/backend/internal/workspace"
 )
@@ -14,6 +15,26 @@ type Workbench struct {
 	*python.Runtime
 	*workspace.Workspace
 	manifest []byte
+}
+
+func (w *Workbench) SuggestCellEdit(instruction, kind, source, project, provider, model, effort string, notebook json.RawMessage) (string, error) {
+	return aiedit.Suggest(instruction, kind, source, project, provider, model, effort, notebook, w.Desktop.ProjectFolder)
+}
+
+func (w *Workbench) OpenCodeGoKeyStatus() (aiedit.KeyStatus, error) {
+	return aiedit.OpenCodeGoKeyStatus()
+}
+
+func (w *Workbench) AIModels(provider string) (aiedit.ModelCatalog, error) {
+	return aiedit.ListModels(provider)
+}
+
+func (w *Workbench) SaveOpenCodeGoKey(key string) error {
+	return aiedit.SaveOpenCodeGoKey(key)
+}
+
+func (w *Workbench) RemoveOpenCodeGoKey() error {
+	return aiedit.RemoveOpenCodeGoKey()
 }
 
 func (w *Workbench) AppVersion() (string, error) {

@@ -263,4 +263,35 @@ function hb(e,t={}){let i=new pt,n=new pt,s=new pt,r=new pt,completionKeys=new p
     }
   }
   return f(context);
-}],activateOnTyping:!0,maxRenderedOptions:60,defaultKeymap:false}),completionKeys.of(completionKeymap(t.completionKey)),c,Pt.of([...Fc,...xc,...jf,Sc]),i.of(o(t.lineNumbers!==!1)),n.of(l(Boolean(t.wordWrap))),s.of(a(p)),r.of(h(p)),P.contentAttributes.of({"aria-label":t.ariaLabel||"Python source",spellcheck:"false"}),P.updateListener.of((g)=>{if(g.docChanged&&t.onChange)t.onChange(g.state.doc.toString())})],O=new P({state:F.create({doc:t.value||"",extensions:m}),parent:e});return{view:O,focus(){O.focus()},getValue(){return O.state.doc.toString()},setDiagnostics(g=[]){let y=O.state.doc,k=[];for(let T of g){let v=Math.max(1,Math.min(y.lines,(T.startLine||0)+1)),S=Math.max(v,Math.min(y.lines,(T.endLine||0)+1)),w=y.line(v),M=y.line(S),D=Math.min(w.to,w.from+Math.max(0,T.startChar||0)),L=Math.max(D,Math.min(M.to,M.from+Math.max(0,T.endChar||0))),B=T.severity===1?"error":T.severity===2?"warning":"info";k.push({from:D,to:Math.max(D,L),severity:B,message:T.message,source:T.source})}O.dispatch(Gc(O.state,k))},reconfigure(g={}){let y=[];if("lineNumbers"in g)y.push(i.reconfigure(o(Boolean(g.lineNumbers))));if("wordWrap"in g)y.push(n.reconfigure(l(Boolean(g.wordWrap))));if("tabSize"in g){let k=Number(g.tabSize)||4;y.push(s.reconfigure(a(k))),y.push(r.reconfigure(h(k)))}if("completionKey"in g)y.push(completionKeys.reconfigure(completionKeymap(g.completionKey)));if(y.length)O.dispatch({effects:y})},destroy(){O.destroy()}}}window.PyXPLCodeMirror={createEditor:hb};})();
+}],activateOnTyping:!0,maxRenderedOptions:60,defaultKeymap:false}),completionKeys.of(completionKeymap(t.completionKey)),c,Pt.of([...Fc,...xc,...jf,Sc]),i.of(o(t.lineNumbers!==!1)),n.of(l(Boolean(t.wordWrap))),s.of(a(p)),r.of(h(p)),P.contentAttributes.of({"aria-label":t.ariaLabel||"Python source",spellcheck:"false"}),P.updateListener.of((g)=>{if(g.docChanged&&t.onChange)t.onChange(g.state.doc.toString())})],O=new P({state:restoreCellState(t.value, m, t.snapshot),parent:e});return{view:O,focus(){O.focus()},getValue(){return O.state.doc.toString()},snapshot(){return O.state.toJSON({history: If})},replaceSource(value){replaceCellSource(O, value)},setDiagnostics(g=[]){let y=O.state.doc,k=[];for(let T of g){let v=Math.max(1,Math.min(y.lines,(T.startLine||0)+1)),S=Math.max(v,Math.min(y.lines,(T.endLine||0)+1)),w=y.line(v),M=y.line(S),D=Math.min(w.to,w.from+Math.max(0,T.startChar||0)),L=Math.max(D,Math.min(M.to,M.from+Math.max(0,T.endChar||0))),B=T.severity===1?"error":T.severity===2?"warning":"info";k.push({from:D,to:Math.max(D,L),severity:B,message:T.message,source:T.source})}O.dispatch(Gc(O.state,k))},reconfigure(g={}){let y=[];if("lineNumbers"in g)y.push(i.reconfigure(o(Boolean(g.lineNumbers))));if("wordWrap"in g)y.push(n.reconfigure(l(Boolean(g.wordWrap))));if("tabSize"in g){let k=Number(g.tabSize)||4;y.push(s.reconfigure(a(k))),y.push(r.reconfigure(h(k)))}if("completionKey"in g)y.push(completionKeys.reconfigure(completionKeymap(g.completionKey)));if(y.length)O.dispatch({effects:y})},destroy(){O.destroy()}}}
+function restoreCellState(value, extensions, snapshot) {
+  const doc = value.replace(/\r\n?/g, "\n");
+  if (snapshot?.doc === doc) return F.fromJSON(snapshot, {extensions}, {history: If});
+  return F.create({doc, extensions});
+}
+function replaceCellSource(view, value) {
+  view.dispatch({
+    changes: {from: 0, to: view.state.doc.length, insert: value},
+    annotations: Em.of("full"),
+  });
+}
+function createTextEditor(parent, options) {
+  const extensions = [
+    Nf(), Pt.of([...Fc, ...xc, ...jf]), P.lineWrapping,
+    P.contentAttributes.of({"aria-label": options.ariaLabel}),
+    P.updateListener.of((update) => {
+      if (update.docChanged) options.onChange(update.state.doc.toString());
+    }),
+  ];
+  const view = new P({parent, state: restoreCellState(options.value, extensions, options.snapshot)});
+  return {
+    view,
+    focus() { view.focus(); },
+    getValue() { return view.state.doc.toString(); },
+    snapshot() { return view.state.toJSON({history: If}); },
+    replaceSource(value) { replaceCellSource(view, value); },
+    destroy() { view.destroy(); },
+  };
+}
+window.PyXPLCodeMirror={createEditor:hb,createTextEditor};
+})();

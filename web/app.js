@@ -1,6 +1,7 @@
 import {icon} from "./components/dom.js";
 import {createEditor} from "./lib/editor/editor.js";
 import {createKernel} from "./lib/kernel/kernel.js";
+import {createAIEdit} from "./lib/notebook/ai-edit.js";
 import {createCells} from "./lib/notebook/cells.js";
 import {setupLayout} from "./lib/settings/layout.js";
 import {setupSettings} from "./lib/settings/settings.js";
@@ -20,6 +21,7 @@ function render() {
 function updateStatus() {
   features.workspace.updateStatus();
   features.cells.updateStatus();
+  features.aiEdit.updateStatus();
   features.kernel.updateStatus();
 }
 
@@ -34,10 +36,12 @@ features.workspace = createWorkspace(state, features, view);
 features.cells = createCells(state, features, view);
 features.editor = createEditor(state, features);
 features.kernel = createKernel(state, features, view);
+features.aiEdit = createAIEdit(state, features);
 
 document.querySelectorAll("[data-icon]").forEach((node) => icon(node, node.dataset.icon));
 features.cells.setup();
 features.kernel.setup();
+features.aiEdit.setup();
 setupLayout();
 setupSettings(features.editor);
 setupCommands(state, features, setupUpdates(features.workspace));

@@ -6,7 +6,8 @@ import {handle, report} from "../workbench/notifications.js";
 import {completePythonString} from "./string-completion.js";
 
 export function createEditor(state, features) {
-  const activeEditors = new Set();
+  const activeEditors = new Map();
+  const snapshots = new WeakMap();
   const cellEditors = new Map();
   let editorSettings = {lineNumbers: true, wordWrap: false, tabSize: 4, completionKey: "Tab"};
   let lspInfo = {available: false, running: false, server: "", path: ""};
@@ -125,6 +126,7 @@ export function createEditor(state, features) {
     };
     const cm = window.PyXPLCodeMirror.createEditor(root, {
       value: sourceText(cell.source),
+      snapshot: snapshots.get(cell),
       ariaLabel: "Python source for cell " + (index + 1),
       lineNumbers: editorSettings.lineNumbers,
       wordWrap: editorSettings.wordWrap,
@@ -132,7 +134,7 @@ export function createEditor(state, features) {
       completionKey: editorSettings.completionKey,
       onChange: (value) => {
         cell.source = value;
-        features.workspace.edit(state.active);
+        features.workspace.edit(tab);
       },
       onLSPComplete: async (line, character) => {
         const pos = await mapToVirtual(line, character);
@@ -165,15 +167,43 @@ export function createEditor(state, features) {
       getPackages: () => (tab?.environment?.packages || []).map((p) => p.name),
     });
     root._cm = cm;
-    activeEditors.add(cm);
+    activeEditors.set(cm, cell);
     cellEditors.set(index, cm);
     return root;
   }
 
   function destroyEditors() {
-    for (const cm of activeEditors) cm.destroy();
-    activeEditors.clear();
+    for (const cm of activeEditors.keys()) destroyEditor(cm);
     cellEditors.clear();
+  }
+
+  function textEditor(cell, index) {
+    const tab = state.active;
+    const root = element("div", "code-edit cm-host cell-text-editor");
+    const cm = window.PyXPLCodeMirror.createTextEditor(root, {
+      value: sourceText(cell.source),
+      snapshot: snapshots.get(cell),
+      ariaLabel: cell.cell_type + " source for cell " + (index + 1),
+      onChange(value) {
+        cell.source = value;
+        features.workspace.edit(tab);
+      },
+    });
+    root._cm = cm;
+    activeEditors.set(cm, cell);
+    return root;
+  }
+
+  function destroyTextEditor(root) {
+    if (root?._cm) destroyEditor(root._cm);
+  }
+
+  function destroyEditor(cm) {
+    const cell = activeEditors.get(cm);
+    if (!cell) return;
+    snapshots.set(cell, cm.snapshot());
+    activeEditors.delete(cm);
+    cm.destroy();
   }
 
   function clearDiagnostics() {
@@ -182,11 +212,11 @@ export function createEditor(state, features) {
 
   function configure(settings) {
     editorSettings = settings;
-    for (const cm of activeEditors) {
-      cm.reconfigure(editorSettings);
+    for (const cm of activeEditors.keys()) {
+      cm.reconfigure?.(editorSettings);
       cm.view.requestMeasure();
     }
   }
 
-  return {clearDiagnostics, codeEditor, configure, destroyEditors, installLSP, get lspAvailable() { return lspInfo.available; }, refreshLSPStatus, scheduleLSPSync};
+  return {clearDiagnostics, codeEditor, configure, destroyEditors, destroyTextEditor, installLSP, get lspAvailable() { return lspInfo.available; }, refreshLSPStatus, scheduleLSPSync, textEditor};
 }

@@ -59,6 +59,7 @@
         <span class="toolbar-divider"></span>
         <button id="run-all" class="tool run-all"><span data-icon="play"></span>Run all</button>
         <button id="clear-outputs" class="tool icon-btn" title="Clear all notebook outputs" aria-label="Clear all notebook outputs" data-icon="broom" disabled></button>
+        <button id="ai-edit" class="tool" type="button" disabled>AI Edit</button>
         <button id="interrupt" class="tool icon-btn" title="Interrupt kernel" aria-label="Interrupt kernel" data-icon="stop"></button>
         <button id="restart" class="tool icon-btn" title="Restart kernel" aria-label="Restart kernel" data-icon="refresh"></button>
         <div class="spacer"></div>
@@ -124,6 +125,38 @@
     <span id="status-cell"></span>
     <div><span class="dot"></span><span id="status-kernel">Kernel stopped</span></div>
   </footer>
+  <dialog id="ai-edit-dialog" aria-labelledby="ai-edit-title">
+    <form id="ai-edit-form">
+      <h2 id="ai-edit-title">AI Edit</h2>
+      <p id="ai-edit-target"></p>
+      <div class="ai-edit-model-controls">
+        <label>Provider<select id="ai-edit-provider">
+          <option value="">Use environment</option>
+          <option value="openai">OpenAI</option>
+          <option value="opencode-go">OpenCode Go</option>
+          <option value="codex">Codex (local)</option>
+        </select></label>
+        <label>Model<select id="ai-edit-model" aria-describedby="ai-edit-model-status"></select></label>
+        <label>Thinking effort<select id="ai-edit-effort"></select></label>
+      </div>
+      <div id="ai-edit-model-status" class="setting-hint" role="status" aria-live="polite"></div>
+      <label for="ai-edit-instruction">What should change?</label>
+      <textarea id="ai-edit-instruction" rows="3" maxlength="8000" required autofocus></textarea>
+      <label class="ai-edit-access"><input id="ai-edit-notebook" type="checkbox" checked> Include notebook context</label>
+      <label id="ai-edit-access"><input id="ai-edit-files" type="checkbox"> Allow read-only workspace file access</label>
+      <p class="ai-edit-note">The selected provider receives your instruction and cell source. Notebook context includes other cells and short text outputs. Workspace access lets the model request files.</p>
+      <p id="ai-edit-status" role="status" aria-live="polite"></p>
+      <div id="ai-edit-preview" hidden>
+        <h3 id="ai-edit-diff-title">Proposed changes</h3>
+        <div id="ai-edit-diff" tabindex="0" role="region" aria-labelledby="ai-edit-diff-title"></div>
+      </div>
+      <div class="dialog-actions">
+        <button id="ai-edit-cancel" type="button">Cancel</button>
+        <button id="ai-edit-generate" class="primary" type="submit">Generate diff</button>
+        <button id="ai-edit-accept" class="primary" type="button" hidden>Apply edit</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="close-dialog"><form method="dialog">
     <h2>Discard unsaved changes?</h2>
     <p>Save the affected notebooks before closing to keep your edits and outputs.</p>
@@ -165,6 +198,7 @@
       <nav class="settings-nav" role="tablist" aria-label="Settings categories">
         <button type="button" class="settings-tab active" role="tab" aria-selected="true" data-settings-tab="appearance">Appearance</button>
         <button type="button" class="settings-tab" role="tab" aria-selected="false" data-settings-tab="editor">Editor</button>
+        <button type="button" class="settings-tab" role="tab" aria-selected="false" data-settings-tab="ai" aria-controls="settings-ai-panel" id="settings-ai-tab">AI</button>
         <button type="button" class="settings-tab" role="tab" aria-selected="false" data-settings-tab="layout">Layout</button>
       </nav>
       <div class="settings-content">
@@ -233,6 +267,43 @@
               <div id="setting-lsp-status" class="setting-hint">Checking…</div>
             </div>
             <button id="install-lsp" type="button" class="setting-btn">Install ty</button>
+          </div>
+        </section>
+        <section class="settings-group" role="tabpanel" data-settings-panel="ai" id="settings-ai-panel" aria-labelledby="settings-ai-tab" hidden>
+          <h3>AI</h3>
+          <label class="setting-row">
+            <span>Provider</span>
+            <select id="setting-ai-provider">
+              <option value="">Use environment</option>
+              <option value="openai">OpenAI</option>
+              <option value="opencode-go">OpenCode Go</option>
+              <option value="codex">Codex (local)</option>
+            </select>
+          </label>
+          <div>
+            <div class="setting-row">
+              <label for="setting-ai-model">Model</label>
+              <div class="setting-ai-model-controls">
+                <select id="setting-ai-model" aria-describedby="setting-ai-model-status"></select>
+                <button id="setting-ai-model-refresh" type="button" class="setting-btn icon-btn" title="Refresh models" aria-label="Refresh models" data-icon="refresh"></button>
+              </div>
+            </div>
+            <div id="setting-ai-model-status" class="setting-hint" role="status" aria-live="polite"></div>
+          </div>
+          <label class="setting-row">
+            <span>Thinking effort</span>
+            <select id="setting-ai-effort" disabled>
+              <option value="">Model default</option>
+            </select>
+          </label>
+          <div class="setting-ai-credential">
+            <label for="setting-ai-key">OpenCode Go API key</label>
+            <div id="setting-ai-key-controls" hidden>
+              <input id="setting-ai-key" type="password" autocomplete="new-password" spellcheck="false" maxlength="2560">
+              <button id="setting-ai-key-save" type="button" class="setting-btn" disabled>Save key</button>
+            </div>
+            <div id="setting-ai-key-status" class="setting-hint" role="status" aria-live="polite"></div>
+            <button id="setting-ai-key-remove" type="button" class="setting-btn" hidden>Remove saved key</button>
           </div>
         </section>
         <section class="settings-group" role="tabpanel" data-settings-panel="layout" hidden>

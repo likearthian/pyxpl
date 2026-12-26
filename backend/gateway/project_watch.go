@@ -18,6 +18,13 @@ type projectWatch struct {
 	mu      sync.Mutex
 	request int
 	cancel  context.CancelFunc
+	folder  string
+}
+
+func (w *Desktop) ProjectFolder() string {
+	w.projectWatch.mu.Lock()
+	defer w.projectWatch.mu.Unlock()
+	return w.projectWatch.folder
 }
 
 func (p *projectWatch) stop() {
@@ -37,6 +44,7 @@ func (w *Desktop) WatchProject(folder string, request int) error {
 		return nil
 	}
 	p.request = request
+	p.folder = folder
 	if p.cancel != nil {
 		p.cancel()
 		p.cancel = nil

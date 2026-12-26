@@ -44,4 +44,34 @@ See the [MyGo auto-update documentation](https://mygo.run/docs/updates) for deta
 3. Inspect variables and installed packages in the Inspector. Use the console to query or modify the active notebook’s variables. Saved text output, static images, and HTML tables appear beneath code cells.
 4. Use **Ctrl+S** to save, or **Ctrl+Shift+S** to save a copy. Each notebook gets its own Python session. Relative Python paths resolve from the notebook’s folder when its kernel starts.
 
+PyXPL remembers the Python interpreter you select or run for each saved notebook and restores it when you reopen that file. Use **Use default** in the kernel picker to clear the remembered choice. Interpreter paths are stored locally, outside the notebook file.
+
+On restart, PyXPL restores your last workspace and its open saved notebook tabs in order, returning to the last active notebook. Each tab uses its remembered interpreter and starts a fresh kernel when you run code. Passing a folder or notebook path at launch opens that location instead.
+
 PyXPL runs local Python kernels and supports notebook format 4. Markdown rendering covers common headings, emphasis, lists, and code. Interactive IPython widgets, remote kernels, and a debugger are outside this version’s scope.
+
+## AI cell edits
+
+Open **Settings → AI** to choose a provider and select a model from its live catalog. PyXPL lists models suited to cell editing and remembers a separate choice for each provider. Choose **Default** to use the configured default model, or refresh the list to check for new models. OpenAI needs `OPENAI_API_KEY` to list the models available to your account. OpenCode Go publishes a public list, and inference requires a subscription key.
+
+Use **Thinking effort** to select a reasoning level when the model advertises supported levels. **Model default** uses the provider's existing setting.
+
+On Windows, enter your OpenCode Go API key and click **Save key** to store it in Windows Credential Manager. Use **Remove saved key** to delete it. The saved key takes precedence over `OPENCODE_API_KEY`.
+
+Choose **Use environment** to select the provider with `PYXPL_AI_PROVIDER` and inherit `PYXPL_AI_MODEL` when the model field is blank. The environment also supplies credentials for OpenAI and for OpenCode Go when there is no saved key.
+
+| Provider | `PYXPL_AI_PROVIDER` | API key variable | Default model |
+| --- | --- | --- | --- |
+| OpenAI | `openai` (default) | `OPENAI_API_KEY` | `gpt-5.4-mini` |
+| [OpenCode Go](https://opencode.ai/docs/console/go/) | `opencode-go` | `OPENCODE_API_KEY` | `gpt-5.6-luna` |
+| [Codex (local)](https://learn.chatgpt.com/docs/app-server) | `codex` | Existing Codex ChatGPT login | Codex default |
+
+Use a model that supports the Responses API, function calling, and structured output. Use an API key from a workspace with a Go subscription for OpenCode Go.
+
+For **Codex (local)**, use a Codex release that supports isolated dynamic tools. On Windows, PyXPL can find the installed Codex desktop app even when it is absent from `PATH`. PyXPL can also find the CLI on `PATH`, or you can set `PYXPL_CODEX_PATH` to an absolute executable path. Run `codex login` and choose ChatGPT sign-in if you aren't already signed in. PyXPL uses that login and loads the model list from Codex.
+
+PyXPL starts Codex in a temporary directory and requires it to confirm an isolated session with no execution environment before sending the cell. With workspace access enabled, the session can only request files via PyXPL's read-only workspace tools. With workspace access disabled, the session receives no tools. PyXPL blocks this provider when Codex reports administrator-managed hooks because those hooks can run outside the tool list.
+
+Select a cell, click **AI Edit** in the notebook toolbar, and describe the change. The dialog starts with your saved provider, model, and thinking effort. You can change any of them for that dialog without updating Settings. Review the proposed diff, then click **Apply edit**. Use **Ctrl+Z** in the cell to undo the edit in one step.
+
+**Include notebook context** shares the open notebook's cell sources, including unsaved changes, and short text output previews. Large notebooks prioritize cells near the selection and may include excerpts. With **Allow read-only workspace file access** enabled, the model can also browse the open workspace and request UTF-8 files up to 48 KiB. PyXPL excludes hidden entries, common credential files, and symlink paths. Clear both checkboxes to send only the selected cell and your instruction.

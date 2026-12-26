@@ -1,8 +1,10 @@
 import {$} from "../../components/dom.js";
 import {call} from "../api/workbench.js";
 import {report} from "../workbench/notifications.js";
+import {setupAISettings} from "./ai-settings.js";
 
 export function setupSettings(editor) {
+  const ai = setupAISettings();
   const storageKey = "pyxpl:settings";
   const defaults = {
     theme: "dark",
@@ -111,7 +113,10 @@ export function setupSettings(editor) {
     try { localStorage.removeItem("pyxpl:panel-sizes"); } catch {}
     report("Panel sizes reset.");
   };
-  $("reset-settings").onclick = () => update({...defaults});
+  $("reset-settings").onclick = () => {
+    if ($("settings-ai-tab").getAttribute("aria-selected") === "true") ai.reset();
+    else update({...defaults});
+  };
   $("install-lsp").onclick = editor.installLSP;
   $("status-lsp").onclick = () => {
     if (!editor.lspAvailable) editor.installLSP();
@@ -130,12 +135,14 @@ export function setupSettings(editor) {
       tab.setAttribute("aria-selected", active);
     }
     for (const panel of panels) panel.hidden = panel.dataset.settingsPanel !== name;
+    if (name === "ai") ai.refresh();
   };
   for (const tab of tabs) tab.onclick = () => selectTab(tab.dataset.settingsTab);
 
   const open = () => {
     syncForm();
     $("settings-dialog").showModal();
+    if ($("settings-ai-tab").getAttribute("aria-selected") === "true") ai.refresh();
     refreshFonts().catch(() => {});
   };
   $("open-settings").onclick = open;

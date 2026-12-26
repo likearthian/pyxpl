@@ -68,6 +68,7 @@ export function createCells(state, features, view) {
   function editMarkdown(index, editing) {
     state.active.markdownEdit = editing ? index : -1;
     const card = $("document").querySelector('.cell[data-index="' + index + '"]');
+    features.editor.destroyTextEditor(card.querySelector(".cm-host"));
     card.replaceWith(renderCell(state.active.book.cells[index], index));
     focusCell(index, editing);
   }
@@ -107,11 +108,7 @@ export function createCells(state, features, view) {
       rendered.ondblclick = () => editMarkdown(index, true);
       surface.append(rendered);
     } else {
-      const field = element("textarea", "markdown-edit");
-      field.value = sourceText(cell.source);
-      field.setAttribute("aria-label", cell.cell_type + " source for cell " + (index + 1));
-      field.oninput = () => { cell.source = field.value; features.workspace.edit(state.active); };
-      surface.append(field);
+      surface.append(features.editor.textEditor(cell, index));
     }
     const insert = element("div", "cell-insert");
     insert.setAttribute("role", "group");

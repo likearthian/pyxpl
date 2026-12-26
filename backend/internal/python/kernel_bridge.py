@@ -300,13 +300,14 @@ class KernelBridge:
         )
         self.shell_reply(message_id)
 
-    def execute(self, source):
+    def execute(self, source, bundled_runtime):
+        interpreter = {"python": sys.executable, "bundledRuntime": bundled_runtime}
         try:
             if self.client is None:
                 self.start()
             reply(started=True)
             if self.interrupt_requested.is_set():
-                reply(result={"status": "interrupted", "outputs": [], "variables": self.variables()})
+                reply(result={"status": "interrupted", "outputs": [], "variables": self.variables(), **interpreter})
                 return
 
             message_id = self.client.execute(source, allow_stdin=False, stop_on_error=True)
@@ -320,6 +321,7 @@ class KernelBridge:
                 "status": result.get("status"),
                 "outputs": outputs,
                 "variables": variables,
+                **interpreter,
             })
         except KernelReset:
             self.reset()
@@ -330,6 +332,7 @@ class KernelBridge:
                     "text": "The kernel did not respond to the interrupt and was stopped. Run a cell to start a fresh session.",
                 }],
                 "variables": [],
+                **interpreter,
             })
         except Exception as error:
             if self.manager is not None and (
@@ -498,7 +501,7 @@ def serve():
             elif request["op"] == "execute":
                 bridge.interrupt_at = None
                 bridge.interrupt_requested.clear()
-                worker.submit(bridge.execute, request["source"])
+                worker.submit(bridge.execute, request["source"], request.get("bundledRuntime", False))
             elif request["op"] == "complete":
                 worker.submit(bridge.complete, request["source"], int(request.get("cursor", 0)))
             elif request["op"] == "complete_columns":

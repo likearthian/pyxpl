@@ -20,12 +20,13 @@ import (
 var bridge string
 
 type kernel struct {
-	cmd   *exec.Cmd
-	input io.WriteCloser
-	out   chan kernelReply
-	run   sync.Mutex
-	write sync.Mutex
-	done  chan struct{}
+	bundledRuntime bool
+	cmd            *exec.Cmd
+	input          io.WriteCloser
+	out            chan kernelReply
+	run            sync.Mutex
+	write          sync.Mutex
+	done           chan struct{}
 }
 
 type kernelReply struct {
@@ -49,7 +50,7 @@ func localPaths(name string) []string {
 	return paths
 }
 
-func pythonCommand(ctx context.Context, python, mode string, args ...string) (*exec.Cmd, error) {
+func pythonCommand(ctx context.Context, python, mode string, restoreBundledRuntime bool, args ...string) (*exec.Cmd, bool, error) {
 	if python == "" {
 		python = os.Getenv("PYXPL_PYTHON")
 	}
@@ -75,24 +76,27 @@ func pythonCommand(ctx context.Context, python, mode string, args ...string) (*e
 		}
 	}
 	if python == "" {
-		return nil, errors.New("Python was not found. Choose a Python interpreter from the kernel menu.")
+		return nil, false, errors.New("Python was not found. Choose a Python interpreter from the kernel menu.")
 	}
 	cmd := exec.CommandContext(ctx, python, append([]string{"-u", "-c", bridge, mode}, args...)...)
 	configurePython(cmd)
 	applyCondaEnv(cmd, python)
-	if useLocalRuntime {
+	if useLocalRuntime || restoreBundledRuntime {
 		for _, path := range localPaths(".runtime") {
 			if _, err := os.Stat(filepath.Join(path, "ipykernel")); err == nil {
 				pythonPath := path
 				if existing := os.Getenv("PYTHONPATH"); existing != "" {
 					pythonPath += string(os.PathListSeparator) + existing
 				}
-				cmd.Env = append(os.Environ(), "PYTHONPATH="+pythonPath)
-				break
+				cmd.Env = append(cmd.Environ(), "PYTHONPATH="+pythonPath)
+				return cmd, true, nil
 			}
 		}
 	}
-	return cmd, nil
+	if restoreBundledRuntime {
+		return nil, false, errors.New("PyXPL's bundled Python packages are unavailable. Choose a Python interpreter from the kernel menu.")
+	}
+	return cmd, false, nil
 }
 
 func (k *kernel) send(message any) error {
@@ -124,7 +128,7 @@ func (k *kernel) stop() {
 	}
 }
 
-func (w *Runtime) getKernel(id, python, folder string) (*kernel, error) {
+func (w *Runtime) getKernel(id, python, folder string, restoreBundledRuntime bool) (*kernel, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if existing := w.kernels[id]; existing != nil {
@@ -135,7 +139,7 @@ func (w *Runtime) getKernel(id, python, folder string) (*kernel, error) {
 			return existing, nil
 		}
 	}
-	cmd, err := pythonCommand(context.Background(), python, "kernel")
+	cmd, bundledRuntime, err := pythonCommand(context.Background(), python, "kernel", restoreBundledRuntime)
 	if err != nil {
 		return nil, err
 	}
@@ -159,7 +163,7 @@ func (w *Runtime) getKernel(id, python, folder string) (*kernel, error) {
 	writer.Close()
 	scanner := bufio.NewScanner(output)
 	scanner.Buffer(make([]byte, 64<<10), 16<<20)
-	k := &kernel{cmd: cmd, input: input, out: make(chan kernelReply, 2), done: make(chan struct{})}
+	k := &kernel{cmd: cmd, input: input, out: make(chan kernelReply, 2), done: make(chan struct{}), bundledRuntime: bundledRuntime}
 	w.kernels[id] = k
 	go func() {
 		defer close(k.out)
@@ -182,14 +186,14 @@ func (w *Runtime) getKernel(id, python, folder string) (*kernel, error) {
 	return k, nil
 }
 
-func (w *Runtime) Execute(id, python, folder, source string) (json.RawMessage, error) {
-	k, err := w.getKernel(id, python, folder)
+func (w *Runtime) Execute(id, python, folder, source string, restoreBundledRuntime bool) (json.RawMessage, error) {
+	k, err := w.getKernel(id, python, folder, restoreBundledRuntime)
 	if err != nil {
 		return nil, err
 	}
 	k.run.Lock()
 	defer k.run.Unlock()
-	if err := k.send(map[string]string{"op": "execute", "source": source}); err != nil {
+	if err := k.send(map[string]any{"op": "execute", "source": source, "bundledRuntime": k.bundledRuntime}); err != nil {
 		return nil, errors.New("The Python kernel disconnected. Restart the kernel to continue.")
 	}
 	startup := time.NewTimer(40 * time.Second)
@@ -302,10 +306,10 @@ func (w *Runtime) StopKernel(id string) {
 	}
 }
 
-func (w *Runtime) Environment(python string) (json.RawMessage, error) {
+func (w *Runtime) Environment(python string, restoreBundledRuntime bool) (json.RawMessage, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
-	cmd, err := pythonCommand(ctx, python, "environment")
+	cmd, _, err := pythonCommand(ctx, python, "environment", restoreBundledRuntime)
 	if err != nil {
 		return nil, err
 	}

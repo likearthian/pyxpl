@@ -2,6 +2,7 @@ import {$, element, icon, iconButton} from "../../components/dom.js";
 import {renderDataframePreview} from "../../components/notebook-output.js";
 import {call} from "../api/workbench.js";
 import {id} from "../notebook/model.js";
+import {rememberNotebookEnvironment} from "../notebook/python-environment.js";
 import {ansi, sourceText} from "../text.js";
 import {handle, report} from "../workbench/notifications.js";
 
@@ -11,7 +12,11 @@ export function createKernel(state, features, view) {
     if (tab === state.active) view.updateStatus();
     try {
       const folder = tab.kernelFolder ?? (tab.folder || state.project.path);
-      const result = await call("Execute", tab.id, tab.python, folder, source);
+      const result = await call("Execute", tab.id, tab.python, folder, source, tab.bundledRuntime);
+      if (result.python) {
+        tab.lastEnvironment = {python: result.python, bundledRuntime: result.bundledRuntime === true};
+        rememberNotebookEnvironment(tab.path, tab.lastEnvironment);
+      }
       tab.kernelFolder = folder;
       tab.status = result.status === "reset" ? "stopped" : "ready";
       tab.variables = result.variables || [];
@@ -98,7 +103,7 @@ export function createKernel(state, features, view) {
   }
 
   async function restartKernel(tab, message = "Kernel reset. The next execution will start a fresh session.") {
-    if (tab.busy) return;
+    if (tab.busy) return false;
     tab.busy = true;
     if (tab === state.active) view.updateStatus();
     try {
@@ -106,8 +111,10 @@ export function createKernel(state, features, view) {
       Object.assign(tab, {variables: [], snapshot: false, status: "stopped", kernelFolder: undefined});
       appendConsole(tab, message);
       report(message);
+      return true;
     } catch (error) {
       handle(error);
+      return false;
     } finally {
       tab.busy = false;
       if (tab === state.active) {
@@ -126,7 +133,7 @@ export function createKernel(state, features, view) {
       features.workspace.renderProject();
     }
     try {
-      const environment = await call("Environment", tab.python);
+      const environment = await call("Environment", tab.python, tab.bundledRuntime);
       if (tab.environmentRequest === request) tab.environment = environment;
     } catch (error) {
       if (tab.environmentRequest === request) tab.environment = {packages: [], error: error?.message || String(error)};
@@ -201,9 +208,15 @@ export function createKernel(state, features, view) {
         const python = action === "browse"
           ? await call("Pick", "python", environment?.python || state.project.path)
           : action === "select" ? (chosenPython || "") : "";
-        if ((action === "browse" && !python) || python === tab.python) return;
-        await restartKernel(tab, "Python interpreter changed.");
+        if (action === "browse" && !python) return;
+        const useDefault = action === "default";
+        const unchanged = useDefault ? !tab.python && !tab.lastEnvironment : python === tab.python && !tab.bundledRuntime;
+        if (unchanged) return;
+        if (!(await restartKernel(tab, "Python interpreter changed."))) return;
         tab.python = python;
+        tab.bundledRuntime = false;
+        tab.lastEnvironment = python ? {python, bundledRuntime: false} : null;
+        rememberNotebookEnvironment(tab.path, tab.lastEnvironment);
         tab.environment = null;
         tab._lspSyncedText = undefined;
         features.editor.clearDiagnostics();

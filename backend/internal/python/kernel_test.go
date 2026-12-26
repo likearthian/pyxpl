@@ -22,13 +22,15 @@ func TestJupyterSession(t *testing.T) {
 	t.Setenv("JUPYTER_RUNTIME_DIR", filepath.Join(folder, "runtime"))
 	type runResult struct {
 		Status         string
+		Python         string
+		BundledRuntime bool
 		ExecutionCount int
 		Outputs        json.RawMessage
 		Variables      json.RawMessage
 	}
-	run := func(source string) runResult {
+	run := func(source, python string, bundledRuntime bool) runResult {
 		t.Helper()
-		data, err := runtime.Execute("notebook", "", folder, source)
+		data, err := runtime.Execute("notebook", python, folder, source, bundledRuntime)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -38,8 +40,8 @@ func TestJupyterSession(t *testing.T) {
 		}
 		return result
 	}
-	first := run("import os\nfrom IPython.display import HTML, display\nanswer = 42\nsettings = {'items': [(answer,)]}\nprint(os.getcwd())\ndisplay(HTML('<table><tr><td>42</td></tr></table>'))")
-	if first.Status != "ok" || first.ExecutionCount != 1 || !bytes.Contains(first.Outputs, []byte("text/html")) || !bytes.Contains(first.Outputs, []byte(filepath.Base(folder))) || !bytes.Contains(first.Variables, []byte("answer")) {
+	first := run("import os\nfrom IPython.display import HTML, display\nanswer = 42\nsettings = {'items': [(answer,)]}\nprint(os.getcwd())\ndisplay(HTML('<table><tr><td>42</td></tr></table>'))", "", false)
+	if first.Status != "ok" || first.ExecutionCount != 1 || !filepath.IsAbs(first.Python) || !bytes.Contains(first.Outputs, []byte("text/html")) || !bytes.Contains(first.Outputs, []byte(filepath.Base(folder))) || !bytes.Contains(first.Variables, []byte("answer")) {
 		t.Fatalf("unexpected first result: %s %s %s", first.Status, first.Outputs, first.Variables)
 	}
 	variables, err := runtime.InspectVariable("notebook", "", nil, false)
@@ -72,13 +74,13 @@ func TestJupyterSession(t *testing.T) {
 	if err := json.Unmarshal(children, &inspected); err != nil || len(inspected.Children) != 1 || inspected.Children[0].Value != "42" {
 		t.Fatalf("unexpected nested variable: %s, %v", children, err)
 	}
-	second := run("answer * 2")
+	second := run("answer * 2", "", false)
 	if second.Status != "ok" || second.ExecutionCount != 2 || !bytes.Contains(second.Outputs, []byte("84")) {
 		t.Fatalf("kernel did not retain state: %s", second.Outputs)
 	}
 	running := make(chan error, 1)
 	go func() {
-		data, err := runtime.Execute("notebook", "", folder, "while True:\n    pass")
+		data, err := runtime.Execute("notebook", "", folder, "while True:\n    pass", false)
 		if err == nil && !bytes.Contains(data, []byte("KeyboardInterrupt")) {
 			err = fmt.Errorf("expected KeyboardInterrupt, got %s", data)
 		}
@@ -97,8 +99,9 @@ func TestJupyterSession(t *testing.T) {
 		t.Fatal("kernel did not interrupt")
 	}
 	runtime.StopKernel("notebook")
-	reset := run("'answer' in globals()")
-	if reset.ExecutionCount != 1 || !bytes.Contains(reset.Outputs, []byte("False")) {
+	t.Setenv("PYXPL_PYTHON", filepath.Join(folder, "missing-python"))
+	reset := run("'answer' in globals()", first.Python, first.BundledRuntime)
+	if reset.ExecutionCount != 1 || reset.Python != first.Python || reset.BundledRuntime != first.BundledRuntime || !bytes.Contains(reset.Outputs, []byte("False")) {
 		t.Fatalf("kernel did not restart: %s", reset.Outputs)
 	}
 }

@@ -15,25 +15,36 @@ export function setupCommands(state, features, updates) {
       try { await navigator.clipboard.writeText(text); } catch { document.execCommand("copy"); }
     };
 
-    const editItemsFor = (el) => {
-      const start = el.selectionStart ?? 0;
-      const end = el.selectionEnd ?? 0;
+    const editItemsFor = (el, editor) => {
+      const view = editor?.view;
+      const selection = view?.state.selection.main;
+      const start = selection?.from ?? el.selectionStart ?? 0;
+      const end = selection?.to ?? el.selectionEnd ?? 0;
+      const value = editor ? editor.getValue() : el.value;
       const hasSel = end > start;
       const readOnly = !!el.readOnly || !!el.disabled;
+      const replace = (text) => {
+        if (view) {
+          if (!el.isConnected || editor.getValue() !== value) return;
+          view.focus();
+          view.dispatch({changes: {from: start, to: end, insert: text}, selection: {anchor: start + text.length}});
+        } else {
+          el.focus();
+          el.setRangeText(text, start, end, text ? "end" : "start");
+          el.dispatchEvent(new Event("input", {bubbles: true}));
+        }
+      };
       return [
         {
           label: "Cut", shortcut: "Ctrl+X", disabled: !hasSel || readOnly,
           action: async () => {
-            const text = el.value.slice(start, end);
-            await copyText(text);
-            el.focus();
-            el.setRangeText("", start, end, "start");
-            el.dispatchEvent(new Event("input", {bubbles: true}));
+            await copyText(value.slice(start, end));
+            replace("");
           },
         },
         {
           label: "Copy", shortcut: "Ctrl+C", disabled: !hasSel,
-          action: () => copyText(el.value.slice(start, end)),
+          action: () => copyText(value.slice(start, end)),
         },
         {
           label: "Paste", shortcut: "Ctrl+V", disabled: readOnly,
@@ -41,15 +52,21 @@ export function setupCommands(state, features, updates) {
             try {
               const text = await navigator.clipboard.readText();
               if (!text) return;
-              el.focus();
-              el.setRangeText(text, start, end, "end");
-              el.dispatchEvent(new Event("input", {bubbles: true}));
+              replace(view ? text.replace(/\r\n?/g, "\n") : text);
             } catch {}
           },
         },
         {
-          label: "Select all", shortcut: "Ctrl+A", disabled: !el.value.length,
-          action: () => { el.focus(); el.select(); },
+          label: "Select all", shortcut: "Ctrl+A", disabled: !value.length,
+          action: () => {
+            if (view) {
+              view.focus();
+              view.dispatch({selection: {anchor: 0, head: view.state.doc.length}});
+            } else {
+              el.focus();
+              el.select();
+            }
+          },
         },
       ];
     };
@@ -57,6 +74,7 @@ export function setupCommands(state, features, updates) {
     const buildItems = (target) => {
       const items = [];
       const editable = target.closest('textarea, input[type="text"], input[type="search"]');
+      const textEditor = target.closest(".cell-text-editor");
       const selection = window.getSelection()?.toString() || "";
       const cellEl = target.closest(".cell");
       const tabEl = target.closest(".tab");
@@ -65,6 +83,8 @@ export function setupCommands(state, features, updates) {
 
       if (editable) {
         items.push(...editItemsFor(editable));
+      } else if (textEditor?._cm) {
+        items.push(...editItemsFor(textEditor, textEditor._cm));
       } else if (selection) {
         items.push({label: "Copy", shortcut: "Ctrl+C", action: () => copyText(selection)});
       }

@@ -1,10 +1,12 @@
 import {$, element, icon, iconButton} from "../../components/dom.js";
 import {call} from "../api/workbench.js";
 import {defaultBook, id, newCell} from "../notebook/model.js";
+import {notebookEnvironment, rememberNotebookEnvironment} from "../notebook/python-environment.js";
 import {sampleBook, sampleReadme, sampleRows, sampleVariables} from "../notebook/sample.js";
 import {togglePanel} from "../settings/layout.js";
 import {basename} from "../text.js";
 import {handle, report} from "../workbench/notifications.js";
+import {loadNotebookSession, saveNotebookSession} from "./notebook-session.js";
 
 export function createWorkspace(state, features, view) {
   const tabs = [];
@@ -19,13 +21,22 @@ export function createWorkspace(state, features, view) {
 
   let closeResolver;
   let opening = false;
+  let starting = true;
+
+  function persistSession() {
+    if (starting) return;
+    const notebook = state.active?.kind === "notebook" ? state.active : state.projectNotebook;
+    saveNotebookSession(state.project.path, tabs, notebook?.path || "");
+  }
 
   function notebookTab(book, name, file = {}) {
+    const lastEnvironment = notebookEnvironment(file.path);
     return {
       id: id(), kind: "notebook", book, name, path: file.path || "", folder: file.folder || "",
       revision: file.revision || "", change: 0, saved: 0, selected: file.example ? 1 : 0,
       markdownEdit: -1, variables: file.example ? sampleVariables : [], snapshot: Boolean(file.example),
-      environment: null, python: "", status: "stopped", busy: false, console: [], history: [],
+      environment: null, lastEnvironment, python: lastEnvironment?.python || "",
+      bundledRuntime: lastEnvironment?.bundledRuntime || false, status: "stopped", busy: false, console: [], history: [],
       scroll: 0, example: Boolean(file.example),
     };
   }
@@ -43,11 +54,13 @@ export function createWorkspace(state, features, view) {
   }
 
   function edit(tab) {
+    const wasTemporary = tab.temporary;
     tab.temporary = false;
     tab.change++;
     renderTabs();
     view.updateStatus();
     updateUnsaved();
+    if (wasTemporary) persistSession();
     features.editor.scheduleLSPSync(tab);
   }
 
@@ -59,6 +72,7 @@ export function createWorkspace(state, features, view) {
     }
     state.active = tab;
     if (state.active?.kind === "notebook") state.projectNotebook = state.active;
+    persistSession();
     $("console-input").value = state.active?.consoleDraft || "";
     view.render();
     $("editor-scroll").scrollTop = state.active?.scroll || 0;
@@ -82,6 +96,7 @@ export function createWorkspace(state, features, view) {
   function showFileTab(tab, temporary) {
     if (!temporary && tab.temporary) {
       tab.temporary = false;
+      persistSession();
       if (tab === state.active) renderTabs();
     }
     activate(tab);
@@ -106,7 +121,7 @@ export function createWorkspace(state, features, view) {
     const opened = tabs.find((tab) => tab.path === file.path);
     if (opened) return showFileTab(opened, temporary);
     const tab = notebookTab(file.notebook, file.name, file);
-    if (!state.project.path) await setProject(file.folder, tab, temporary);
+    if (!state.project.path) await setProject(file.folder, tab, temporary, isCurrent);
     else addTab(tab, temporary);
   }
 
@@ -153,7 +168,7 @@ export function createWorkspace(state, features, view) {
     }
   }
 
-  async function setProject(folder, initialTab = null, temporary = false) {
+  async function setProject(folder, initialTab = null, temporary = false, isCurrent = () => true) {
     if (state.project.path && state.project.path.toLowerCase() === folder.toLowerCase()) {
       recordWorkspace(state.project.path);
       return refreshProject();
@@ -161,13 +176,14 @@ export function createWorkspace(state, features, view) {
 
     const current = state.project;
     const files = await call("Files", folder);
-    if (state.project !== current) return;
-    if (await switchProject({path: folder, name: basename(folder)}, files || [], initialTab, temporary)) {
+    if (state.project !== current || !isCurrent()) return;
+    if (initialTab) initialTab.temporary = temporary;
+    if (await switchProject({path: folder, name: basename(folder)}, files || [], initialTab ? [initialTab] : [])) {
       recordWorkspace(folder);
     }
   }
 
-  async function switchProject(next, files, initialTab, temporary = false) {
+  async function switchProject(next, files, initialTabs = [], activeTab = initialTabs[0]) {
     const current = state.project;
     const maySwitch = () => {
       if (state.project !== current) return false;
@@ -192,9 +208,13 @@ export function createWorkspace(state, features, view) {
     state.project = next;
     watchProject(next);
 
-    if (initialTab) addTab(initialTab, temporary);
+    tabs.push(...initialTabs);
+    if (activeTab) activate(activeTab);
     else if (state.active) activate(null);
-    else view.render();
+    else {
+      persistSession();
+      view.render();
+    }
     updateUnsaved();
     return true;
   }
@@ -209,7 +229,9 @@ export function createWorkspace(state, features, view) {
       const savedChange = tab.change;
       const revision = path === tab.path ? tab.revision : "";
       const file = await call("Save", path, revision, JSON.stringify(tab.book, null, 1) + "\n");
+      if (tab.path !== file.path) rememberNotebookEnvironment(file.path, tab.lastEnvironment);
       Object.assign(tab, {path: file.path, name: file.name, folder: file.folder, revision: file.revision, saved: savedChange});
+      persistSession();
       renderTabs();
       view.updateStatus();
       updateUnsaved();
@@ -238,6 +260,7 @@ export function createWorkspace(state, features, view) {
     releaseTab(tab);
     if (tab === state.active) activate(tabs[index] || tabs[index - 1] || null);
     else {
+      persistSession();
       renderTabs();
       renderProject();
     }
@@ -606,7 +629,7 @@ export function createWorkspace(state, features, view) {
           else addTab(exampleTab());
           return;
         }
-        await switchProject({path: "", name: "Example workspace", example: true}, [], exampleTab());
+        await switchProject({path: "", name: "Example workspace", example: true}, [], [exampleTab()]);
       };
       menu.append(openBtn, exampleBtn, element("div", "context-sep"));
 
@@ -703,6 +726,82 @@ export function createWorkspace(state, features, view) {
     return "";
   }
 
+  async function restoreSession(session, isCurrent) {
+    const restored = [];
+    const paths = new Set();
+    let active;
+    let skipped = 0;
+    for (const entry of session.notebooks) {
+      try {
+        const file = await call("Open", entry.path);
+        if (!isCurrent()) return false;
+        if (paths.has(file.path)) continue;
+        paths.add(file.path);
+        const tab = notebookTab(file.notebook, file.name, file);
+        tab.temporary = entry.temporary;
+        restored.push(tab);
+        if (entry.path === session.active) active = tab;
+      } catch {
+        skipped++;
+        if (!isCurrent()) return false;
+      }
+    }
+    let folder = "";
+    let files = [];
+    let missingWorkspace = false;
+    const candidates = new Set([session.project, (active || restored[0])?.folder]);
+    for (const candidate of candidates) {
+      if (!candidate) continue;
+      try {
+        files = await call("Files", candidate) || [];
+        folder = candidate;
+        break;
+      } catch {
+        if (candidate === session.project) missingWorkspace = true;
+      }
+      if (!isCurrent()) return false;
+    }
+    if (!isCurrent()) return false;
+    const project = {path: folder, name: folder ? basename(folder) : "No workspace"};
+    if (!(await switchProject(project, files, restored, active || restored[0]))) return false;
+    if (folder) recordWorkspace(folder);
+    const messages = [];
+    if (skipped) messages.push(skipped === 1 ? "One notebook could not be reopened." : skipped + " notebooks could not be reopened.");
+    if (missingWorkspace) messages.push("The previous workspace could not be reopened.");
+    if (messages.length) report(messages.join(" "), true);
+    return true;
+  }
+
+  async function restoreStartup() {
+    const project = state.project;
+    const isCurrent = () => state.project === project && !tabs.length && !opening;
+    let complete = false;
+    try {
+      const path = await call("InitialPath");
+      if (!isCurrent()) return;
+      if (path) {
+        if (/\.ipynb$/i.test(path)) await openNotebook(path, false, isCurrent);
+        else await setProject(path, null, false, isCurrent);
+      } else {
+        const session = loadNotebookSession();
+        if (session) {
+          complete = await restoreSession(session, isCurrent);
+          return;
+        }
+        let lastProject;
+        try { lastProject = localStorage.getItem(lastProjectStorageKey); } catch {}
+        lastProject ||= loadWorkspaces().sort((a, b) => b.lastOpened - a.lastOpened)[0]?.path;
+        if (lastProject && isCurrent()) await setProject(lastProject, null, false, isCurrent);
+      }
+      complete = true;
+    } catch (error) {
+      handle(error);
+    } finally {
+      starting = false;
+      if (complete || tabs.length || state.project !== project) persistSession();
+    }
+  }
+
   function setup() {
     window.requestWorkbenchClose = async () => {
       if (!tabs.some(hasChanges) || await confirmDiscard()) await call("CloseWindow");
@@ -730,17 +829,7 @@ export function createWorkspace(state, features, view) {
     window.mygo.on("pyxpl:project-files-changed", (request) => {
       if (request === projectWatchRequest && state.project.path) refreshProject(true).catch(handle);
     });
-    call("InitialPath").then(async (path) => {
-      if (path) {
-        if (/\.ipynb$/i.test(path)) await openNotebook(path);
-        else await setProject(path);
-        return;
-      }
-      let lastProject;
-      try { lastProject = localStorage.getItem(lastProjectStorageKey); } catch {}
-      lastProject ||= loadWorkspaces().sort((a, b) => b.lastOpened - a.lastOpened)[0]?.path;
-      if (lastProject && !state.project.path && !state.project.example) await setProject(lastProject);
-    }).catch(handle);
+    return restoreStartup();
   }
 
   return {
