@@ -8,6 +8,7 @@ import (
 	"github.com/likearthian/pyxpl/backend/internal/aiedit"
 	"github.com/likearthian/pyxpl/backend/internal/python"
 	"github.com/likearthian/pyxpl/backend/internal/workspace"
+	"github.com/likearthian/pyxpl/backend/internal/wsl"
 )
 
 type Workbench struct {
@@ -17,8 +18,20 @@ type Workbench struct {
 	manifest []byte
 }
 
+func (w *Workbench) WSLDistributions() ([]string, error) { return wsl.Distributions() }
+
+func (w *Workbench) WSLHome(distro string) (string, error) { return wsl.Home(distro) }
+
+func (w *Workbench) WSLFolder(distro, folder string) (string, error) {
+	return wsl.Folder(distro, folder)
+}
+
 func (w *Workbench) SuggestCellEdit(instruction, kind, source, project, provider, model, effort string, notebook json.RawMessage) (string, error) {
 	return aiedit.Suggest(instruction, kind, source, project, provider, model, effort, notebook, w.Desktop.ProjectFolder)
+}
+
+func (w *Workbench) WSLFolders(distro, folder string) ([]string, error) {
+	return wsl.Folders(distro, folder)
 }
 
 func (w *Workbench) OpenCodeGoKeyStatus() (aiedit.KeyStatus, error) {

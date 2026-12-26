@@ -15,7 +15,9 @@
   <header class="masthead">
     <div class="workspace-chip">
       <div class="brand"><img class="brand-mark" src="pyxpl-icon.png" width="20" height="20" alt="">PyXPL</div>
-      <button id="open-folder" class="workspace-picker" title="Switch or open workspace folder" aria-haspopup="menu" aria-expanded="false"><span id="workspace-name">No workspace</span><span data-icon="chevron"></span></button>
+      <button id="open-folder" class="workspace-picker" title="Switch or open workspace folder" aria-haspopup="menu" aria-expanded="false">
+        <span id="workspace-name">No workspace</span><span id="workspace-wsl" class="workspace-wsl" hidden>WSL</span><span data-icon="chevron"></span>
+      </button>
     </div>
     <div class="spacer"></div>
     <div class="notebook-actions" role="group" aria-label="Notebook actions">
@@ -38,7 +40,7 @@
     </aside>
     <aside id="project" class="project pane island" aria-label="Project">
       <div class="pane-title project-title">
-        <button id="project-picker" class="project-picker" title="Switch or open workspace" aria-haspopup="menu" aria-expanded="false">Project<span data-icon="chevron"></span></button>
+        <h2>Project</h2>
         <div class="pane-actions" role="group" aria-label="Project actions">
           <button id="project-new" class="icon-btn" title="New notebook" aria-label="New notebook" data-icon="plus"></button>
           <button id="refresh-project" class="icon-btn" title="Refresh project" aria-label="Refresh project" data-icon="refresh"></button>
@@ -162,6 +164,20 @@
     <p>Save the affected notebooks before closing to keep your edits and outputs.</p>
     <div class="dialog-actions"><button value="cancel" autofocus>Cancel</button><button value="discard" class="danger">Discard</button></div>
   </form></dialog>
+  <dialog id="wsl-folder-dialog" aria-labelledby="wsl-folder-title">
+    <form id="wsl-folder-form">
+      <h2 id="wsl-folder-title">Open WSL Folder</h2>
+      <label class="setting-row">Distribution <select id="wsl-distribution"></select></label>
+      <div class="wsl-folder-navigation">
+        <button id="wsl-folder-up" class="setting-btn" type="button">Up</button>
+        <button id="wsl-folder-home" class="setting-btn" type="button">Home</button>
+        <span id="wsl-folder-path" aria-label="Current Linux folder" aria-live="polite"></span>
+      </div>
+      <div id="wsl-folder-list" class="kernel-list" role="group" aria-label="Subfolders"></div>
+      <p id="wsl-folder-status" role="status"></p>
+      <div class="dialog-actions"><button id="wsl-folder-cancel" type="button">Cancel</button><button id="wsl-folder-open" type="submit" class="primary" disabled>Open folder</button></div>
+    </form>
+  </dialog>
   <dialog id="kernel-dialog"><form method="dialog">
     <div class="dialog-head">
       <h2>Python interpreter</h2>
@@ -169,7 +185,11 @@
     </div>
     <p id="kernel-details"></p>
     <div id="kernel-list" class="kernel-list" role="listbox" aria-label="Discovered Python interpreters"></div>
-    <div class="dialog-actions"><button value="cancel" autofocus>Cancel</button><button value="default">Use default</button><button value="browse" class="primary">Browse</button></div>
+    <div id="wsl-python-controls" class="setting-row" hidden>
+      <label for="wsl-python-path">Linux Python path</label>
+      <input id="wsl-python-path" placeholder="/home/user/project/.venv/bin/python" spellcheck="false">
+    </div>
+    <div class="dialog-actions"><button value="cancel" autofocus>Cancel</button><button value="default">Use default</button><button id="browse-python" value="browse" class="primary">Browse</button><button id="use-wsl-python" value="wsl" class="primary" hidden>Use path</button></div>
   </form></dialog>
   <div id="help-menu" popover aria-label="Help">
     <button id="open-about" class="workspace-menu-action" type="button">About PyXPL</button>

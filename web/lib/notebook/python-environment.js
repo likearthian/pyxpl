@@ -1,6 +1,7 @@
+import {workspacePathKey} from "../workspace/paths.js";
+
 function storageKey(path) {
-  const normalized = /^[a-z]:[\\/]|^\\\\/i.test(path) ? path.replaceAll("/", "\\").toLowerCase() : path;
-  return "pyxpl:notebook-python:" + normalized;
+  return "pyxpl:notebook-python:" + workspacePathKey(path);
 }
 
 export function notebookEnvironment(path) {

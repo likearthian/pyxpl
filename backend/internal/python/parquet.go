@@ -15,7 +15,7 @@ import (
 func PreviewParquet(preview dto.FilePreview) (dto.FilePreview, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	cmd, _, err := pythonCommand(ctx, "", "parquet-preview", false, preview.Path)
+	cmd, _, err := pythonCommand(ctx, "", "parquet-preview", "", false, preview.Path)
 	if err != nil {
 		return preview, fmt.Errorf("Parquet preview requires Python with pyarrow: %w", err)
 	}

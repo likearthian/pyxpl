@@ -119,6 +119,7 @@ svg { display: inline-block; width: 16px; height: 16px; flex: 0 0 auto; vertical
 .workspace-picker { padding: 4px 6px; color: var(--text); }
 .workspace-picker svg, .kernel-picker svg { width: 12px; height: 12px; color: var(--dim); }
 #workspace-name { max-width: 24vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workspace-wsl { flex: none; padding: 0 5px; border: 1px solid currentColor; border-radius: 999px; color: var(--accent); font-size: 10px; font-weight: 650; line-height: 14px; }
 .mast-action, .primary { padding: 4px 8px; white-space: nowrap; }
 .primary { background: #3a4453; color: #e9eef6; font-weight: 600; }
 .primary:hover { background: #465468; color: #fff; }
@@ -181,9 +182,8 @@ body.resizing iframe { pointer-events: none; }
 .project-title { min-height: 39px; padding: 0 7px 0 9px; border-bottom: 1px solid var(--line); }
 .project-title .pane-actions { gap: 0; }
 .project-title .icon-btn { width: 23px; height: 26px; }
-.project-title .icon-btn svg, .project-picker svg { width: 13px; height: 13px; }
-.project-picker { padding: 4px 3px; gap: 5px; color: var(--text); font-weight: 650; }
-.project-picker svg, #project-new { color: var(--accent); }
+.project-title .icon-btn svg { width: 13px; height: 13px; }
+#project-new { color: var(--accent); }
 #project-content { padding: 6px 5px 10px; }
 .tree-row {
   display: grid; grid-template-columns: 12px 15px minmax(0, max-content) minmax(0, 1fr);
@@ -385,7 +385,13 @@ body:has(.cm-tooltip-autocomplete) :is(.cm-tooltip-hover, .cm-tooltip.cm-sig-tip
 .file-table { border-collapse: collapse; white-space: nowrap; font: 12px/18px var(--mono); color: var(--muted); }
 .file-table :is(td,th) { border: 1px solid var(--line); padding: 6px 11px; }
 .file-table th { background: var(--surface); color: var(--text); text-align: left; }
+.document:has(> .preview-scroll) {
+  display: grid;
+  grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
+  height: 100%;
+}
 .preview-scroll { overflow: auto; }
+.preview-scroll:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
 .empty { padding: 13px 6px; color: var(--dim); line-height: 1.55; }
 .empty-editor { text-align: center; padding: 60px 10px; color: var(--muted); }
 .empty-editor h1 { color: var(--text); }
@@ -462,6 +468,15 @@ dialog p { color: var(--muted); overflow-wrap: anywhere; white-space: pre-line; 
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
 .dialog-actions button { padding: 7px 11px; } .dialog-actions .danger { background: #4b2b36; color: var(--danger); }
 #ai-edit-dialog { width: min(760px, 92vw); max-height: 90vh; }
+#wsl-python-path { min-width: 0; padding: 5px 8px; color: var(--text); background: var(--editor); border: 1px solid var(--line); border-radius: 5px; }
+.wsl-folder-navigation { display: flex; align-items: center; gap: 6px; margin: 8px 0; }
+#wsl-folder-path { min-width: 0; padding-inline: 4px; font-family: var(--mono); overflow-wrap: anywhere; }
+#wsl-folder-list { min-height: 140px; }
+#wsl-folder-list .wsl-directory { flex-direction: row; align-items: center; gap: 8px; }
+#wsl-folder-list .wsl-directory > :first-child { flex-shrink: 0; }
+#wsl-folder-status:empty { display: none; }
+#wsl-python-path { flex: 1; }
+#wsl-python-controls { margin-top: 10px; }
 .ai-edit-model-controls { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1fr); gap: 12px; margin-bottom: 10px; }
 .ai-edit-model-controls label { display: grid; gap: 5px; min-width: 0; }
 .ai-edit-model-controls select { width: 100%; min-width: 0; padding: 5px 8px; border: 1px solid var(--line); border-radius: 5px; color: var(--text); background: var(--editor); font: inherit; }
@@ -525,6 +540,7 @@ body[data-theme="light"] .settings-tab.active { background: #dce6f4; color: #1d4
 body[data-theme="light"] .workspace-item.active { background: #dce6f4; }
 .workspace-item-open { flex: 1; min-width: 0; flex-direction: column; align-items: flex-start; gap: 1px; padding: 6px 8px; text-align: left; }
 .workspace-item-open:hover { background: transparent; }
+.workspace-item-label { display: flex; align-items: center; gap: 5px; max-width: 100%; }
 .workspace-item-name { color: var(--text); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .workspace-item-path { font: 11px var(--mono); color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .workspace-item-actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }

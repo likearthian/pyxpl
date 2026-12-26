@@ -10,6 +10,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/likearthian/pyxpl/backend/internal/workspace"
+	"github.com/likearthian/pyxpl/backend/internal/wsl"
 )
 
 var projectFilesChanged = mygo.NewEvent[int]("pyxpl:project-files-changed")
@@ -56,6 +57,26 @@ func (w *Desktop) WatchProject(folder string, request int) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	p.cancel = cancel
 	p.mu.Unlock()
+
+	if _, inWSL := wsl.ParseUNC(folder); inWSL {
+		// Windows directory notifications are not reliable over the WSL share.
+		go func() {
+			defer cancel()
+			ticker := time.NewTicker(3 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					if err := projectFilesChanged.Emit(w.window, request); err != nil {
+						return
+					}
+				}
+			}
+		}()
+		return nil
+	}
 
 	watcher, err := mygo.WatchFiles(ctx, folder, mygo.FileWatchOptions{
 		Recursive: true,

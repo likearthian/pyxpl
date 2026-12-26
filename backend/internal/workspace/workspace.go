@@ -14,6 +14,7 @@ import (
 	"sync"
 	"unicode/utf8"
 
+	"github.com/likearthian/pyxpl/backend/internal/wsl"
 	"github.com/likearthian/pyxpl/backend/pkg/dto"
 )
 
@@ -117,9 +118,16 @@ func (w *Workspace) Open(path string) (NotebookFile, error) {
 	if err != nil {
 		return NotebookFile{}, err
 	}
-	path, err = filepath.EvalSymlinks(path)
-	if err != nil {
+	resolved, err := filepath.EvalSymlinks(path)
+	if location, inWSL := wsl.ParseUNC(path); inWSL {
+		if canonical, ok := wsl.ParseUNC(resolved); err == nil && ok {
+			location = canonical
+		}
+		path, _ = wsl.Folder(location.Distro, location.Path)
+	} else if err != nil {
 		return NotebookFile{}, err
+	} else {
+		path = resolved
 	}
 	data, err := readLimited(path, maxNotebookSize+1)
 	if err != nil {
@@ -167,7 +175,9 @@ func (w *Workspace) Save(path, expected, source string) (NotebookFile, error) {
 	if err := errors.Join(writeErr, syncErr, closeErr); err != nil {
 		return NotebookFile{}, err
 	}
-	if expected == "" {
+	if location, inWSL := wsl.ParseUNC(path); inWSL {
+		err = wsl.CommitFile(location, filepath.Base(file.Name()), expected != "")
+	} else if expected == "" {
 		err = os.Link(file.Name(), path)
 	} else {
 		err = os.Rename(file.Name(), path)
@@ -175,7 +185,13 @@ func (w *Workspace) Save(path, expected, source string) (NotebookFile, error) {
 	if err != nil {
 		return NotebookFile{}, err
 	}
-	if canonical, err := filepath.EvalSymlinks(path); err == nil {
+	canonical, err := filepath.EvalSymlinks(path)
+	if location, inWSL := wsl.ParseUNC(path); inWSL {
+		if resolved, ok := wsl.ParseUNC(canonical); err == nil && ok {
+			location = resolved
+		}
+		path, _ = wsl.Folder(location.Distro, location.Path)
+	} else if err == nil {
 		path = canonical
 	}
 	return NotebookFile{Path: path, Name: filepath.Base(path), Folder: filepath.Dir(path), Revision: revision(data)}, nil

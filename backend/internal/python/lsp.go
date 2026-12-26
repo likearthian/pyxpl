@@ -18,6 +18,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/likearthian/pyxpl/backend/internal/wsl"
 )
 
 type LSPInfo struct {
@@ -157,6 +159,9 @@ func findLSPBinary(python string) (name, exe string, args []string) {
 }
 
 func pathToFileURI(p string) string {
+	if location, ok := wsl.ParseUNC(p); ok {
+		return (&url.URL{Scheme: "file", Path: location.Path}).String()
+	}
 	abs, err := filepath.Abs(p)
 	if err == nil {
 		p = abs
@@ -178,17 +183,32 @@ func docURI(folder, docID string) string {
 }
 
 func startLSPClient(python, folder string) (*lspClient, error) {
-	server, exe, args := findLSPBinary(python)
-	if exe == "" {
-		return nil, nil
-	}
-	cmd := exec.Command(exe, args...)
-	if folder != "" {
+	location, inWSL := wsl.ParseUNC(folder)
+	var server, exe, py string
+	var cmd *exec.Cmd
+	if inWSL {
+		var err error
+		py, err = findWSLTy(location, python)
+		if err != nil || py == "" {
+			return nil, err
+		}
+		server, exe = "ty", py
+		cmd, err = wsl.Command(context.Background(), location, py, "-I", "-m", "ty", "server")
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		var args []string
+		server, exe, args = findLSPBinary(python)
+		if exe == "" {
+			return nil, nil
+		}
+		cmd = exec.Command(exe, args...)
 		cmd.Dir = folder
+		configurePython(cmd)
+		py = resolvePythonPath(python)
 	}
-	configurePython(cmd)
-	py := resolvePythonPath(python)
-	if py != "" {
+	if !inWSL && py != "" {
 		applyCondaEnv(cmd, py)
 		// If it's a virtualenv (pyvenv.cfg in parent dir), set VIRTUAL_ENV so ty resolves site-packages.
 		envDir := filepath.Dir(filepath.Dir(filepath.Clean(py)))
@@ -261,6 +281,9 @@ func startLSPClient(python, folder string) (*lspClient, error) {
 			},
 		},
 	}
+	if inWSL {
+		initParams["processId"] = nil
+	}
 	if uri, ok := rootURI.(string); ok && uri != "" {
 		initParams["workspaceFolders"] = []map[string]any{
 			{"uri": uri, "name": filepath.Base(folder)},
@@ -272,18 +295,20 @@ func startLSPClient(python, folder string) (*lspClient, error) {
 		}
 		// Conda-forge noarch packages on Windows can live in <env>/lib/python/site-packages,
 		// which ty may not scan by default.
-		var extraPaths []string
-		pyDir := filepath.Dir(filepath.Clean(py))
-		for _, candidate := range []string{
-			filepath.Join(pyDir, "lib", "python", "site-packages"),
-			filepath.Join(filepath.Dir(pyDir), "lib", "python", "site-packages"),
-		} {
-			if info, err := os.Stat(candidate); err == nil && info.IsDir() {
-				extraPaths = append(extraPaths, candidate)
+		if !inWSL {
+			var extraPaths []string
+			pyDir := filepath.Dir(filepath.Clean(py))
+			for _, candidate := range []string{
+				filepath.Join(pyDir, "lib", "python", "site-packages"),
+				filepath.Join(filepath.Dir(pyDir), "lib", "python", "site-packages"),
+			} {
+				if info, err := os.Stat(candidate); err == nil && info.IsDir() {
+					extraPaths = append(extraPaths, candidate)
+				}
 			}
-		}
-		if len(extraPaths) > 0 {
-			envCfg["extra-paths"] = extraPaths
+			if len(extraPaths) > 0 {
+				envCfg["extra-paths"] = extraPaths
+			}
 		}
 		initParams["initializationOptions"] = map[string]any{
 			"configuration": map[string]any{
@@ -518,10 +543,16 @@ func (w *Runtime) stopLSP() {
 	}
 }
 
-func (w *Runtime) LSPStatus(python string) LSPInfo {
-	name, exe, _ := findLSPBinary(python)
+func (w *Runtime) LSPStatus(python, folder string) LSPInfo {
+	var name, exe string
+	if location, ok := wsl.ParseUNC(folder); ok {
+		name = "ty"
+		exe, _ = findWSLTy(location, python)
+	} else {
+		name, exe, _ = findLSPBinary(python)
+	}
 	w.lspMu.Lock()
-	running := w.lsp != nil && w.lsp.python == python && w.lsp.exe == exe && w.lsp.isAlive()
+	running := w.lsp != nil && w.lsp.python == python && w.lsp.folder == folder && w.lsp.exe == exe && w.lsp.isAlive()
 	w.lspMu.Unlock()
 	return LSPInfo{
 		Available: exe != "",
@@ -531,7 +562,14 @@ func (w *Runtime) LSPStatus(python string) LSPInfo {
 	}
 }
 
-func (w *Runtime) InstallLSP(python string) (LSPInfo, error) {
+func (w *Runtime) InstallLSP(python, folder string) (LSPInfo, error) {
+	if location, ok := wsl.ParseUNC(folder); ok {
+		if err := installWSLTy(location, python); err != nil {
+			return LSPInfo{}, err
+		}
+		w.stopLSP()
+		return w.LSPStatus(python, folder), nil
+	}
 	py := resolvePythonPath(python)
 	if py == "" {
 		return LSPInfo{}, errors.New("Python was not found. Select a Python interpreter first.")
@@ -565,9 +603,9 @@ func (w *Runtime) InstallLSP(python string) (LSPInfo, error) {
 			msg = msg[len(msg)-400:]
 		}
 		if msg != "" {
-			return w.LSPStatus(python), fmt.Errorf("Failed to install ty: %s", msg)
+			return w.LSPStatus(python, folder), fmt.Errorf("Failed to install ty: %s", msg)
 		}
-		return w.LSPStatus(python), fmt.Errorf("Failed to install ty: %w", err)
+		return w.LSPStatus(python, folder), fmt.Errorf("Failed to install ty: %w", err)
 	}
 	scripts := "bin"
 	if runtime.GOOS == "windows" {
@@ -588,7 +626,7 @@ func (w *Runtime) InstallLSP(python string) (LSPInfo, error) {
 	if err != nil {
 		return LSPInfo{}, fmt.Errorf("save the PyXPL language server: %w", err)
 	}
-	return w.LSPStatus(python), nil
+	return w.LSPStatus(python, folder), nil
 }
 
 func (w *Runtime) LSPSync(docID, python, folder, text string) ([]LSPDiagnostic, error) {

@@ -7,6 +7,14 @@ import {togglePanel} from "../settings/layout.js";
 import {basename} from "../text.js";
 import {handle, report} from "../workbench/notifications.js";
 import {loadNotebookSession, saveNotebookSession} from "./notebook-session.js";
+import {workspacePathKey, wslLocation} from "./paths.js";
+import {setupWSLFolderPicker} from "./wsl-folder.js";
+
+function projectName(folder) {
+  const wsl = wslLocation(folder);
+  if (!wsl) return basename(folder);
+  return wsl.path === "/" ? "WSL: " + wsl.distro : basename(folder) + " · WSL: " + wsl.distro;
+}
 
 export function createWorkspace(state, features, view) {
   const tabs = [];
@@ -18,6 +26,7 @@ export function createWorkspace(state, features, view) {
 
   let projectWatchRequest = 0;
   let projectRefreshRequest = 0;
+  let wslWatchRefresh;
 
   let closeResolver;
   let opening = false;
@@ -66,8 +75,11 @@ export function createWorkspace(state, features, view) {
 
   function activate(tab) {
     if (state.active === tab) return;
+    const editorScroll = $("editor-scroll");
     if (state.active) {
-      state.active.scroll = $("editor-scroll").scrollTop;
+      const scroller = editorScroll.querySelector(".preview-scroll") || editorScroll;
+      state.active.scroll = scroller.scrollTop;
+      state.active.scrollLeft = scroller.scrollLeft;
       if (state.active.kind === "notebook") state.active.consoleDraft = $("console-input").value;
     }
     state.active = tab;
@@ -75,7 +87,9 @@ export function createWorkspace(state, features, view) {
     persistSession();
     $("console-input").value = state.active?.consoleDraft || "";
     view.render();
-    $("editor-scroll").scrollTop = state.active?.scroll || 0;
+    const scroller = editorScroll.querySelector(".preview-scroll") || editorScroll;
+    scroller.scrollTop = state.active?.scroll || 0;
+    scroller.scrollLeft = state.active?.scrollLeft || 0;
     if (state.active?.kind === "notebook" && !state.active.environment) features.kernel.loadEnvironment(state.active);
     features.editor.refreshLSPStatus();
   }
@@ -114,11 +128,11 @@ export function createWorkspace(state, features, view) {
   }
 
   async function openNotebook(path, temporary = false, isCurrent = () => true) {
-    const existing = tabs.find((tab) => tab.path === path);
+    const existing = tabs.find((tab) => workspacePathKey(tab.path) === workspacePathKey(path));
     if (existing) return showFileTab(existing, temporary);
     const file = await call("Open", path);
     if (!isCurrent()) return;
-    const opened = tabs.find((tab) => tab.path === file.path);
+    const opened = tabs.find((tab) => workspacePathKey(tab.path) === workspacePathKey(file.path));
     if (opened) return showFileTab(opened, temporary);
     const tab = notebookTab(file.notebook, file.name, file);
     if (!state.project.path) await setProject(file.folder, tab, temporary, isCurrent);
@@ -169,18 +183,21 @@ export function createWorkspace(state, features, view) {
   }
 
   async function setProject(folder, initialTab = null, temporary = false, isCurrent = () => true) {
-    if (state.project.path && state.project.path.toLowerCase() === folder.toLowerCase()) {
+    if (state.project.path && workspacePathKey(state.project.path) === workspacePathKey(folder)) {
       recordWorkspace(state.project.path);
-      return refreshProject();
+      await refreshProject();
+      return true;
     }
 
     const current = state.project;
     const files = await call("Files", folder);
-    if (state.project !== current || !isCurrent()) return;
+    if (state.project !== current || !isCurrent()) return false;
     if (initialTab) initialTab.temporary = temporary;
-    if (await switchProject({path: folder, name: basename(folder)}, files || [], initialTab ? [initialTab] : [])) {
+    if (await switchProject({path: folder, name: projectName(folder)}, files || [], initialTab ? [initialTab] : [])) {
       recordWorkspace(folder);
+      return true;
     }
+    return false;
   }
 
   async function switchProject(next, files, initialTabs = [], activeTab = initialTabs[0]) {
@@ -223,14 +240,37 @@ export function createWorkspace(state, features, view) {
     const tab = state.active;
     if (tab?.kind !== "notebook" || tab.saving) return;
     tab.saving = true;
+    let changingRuntime = false;
     try {
       const path = as || !tab.path ? await call("PickSave", tab.folder || state.project.path, tab.name) : tab.path;
       if (!path) return;
+      const currentDistro = wslLocation(tab.folder || state.project.path)?.distro.toLowerCase();
+      const destinationDistro = wslLocation(path)?.distro.toLowerCase();
+      if (currentDistro !== destinationDistro) {
+        if (tab.busy) return report("Wait until the kernel is idle before saving to another environment.", true);
+        changingRuntime = tab.busy = true;
+        view.updateStatus();
+      }
       const savedChange = tab.change;
       const revision = path === tab.path ? tab.revision : "";
       const file = await call("Save", path, revision, JSON.stringify(tab.book, null, 1) + "\n");
-      if (tab.path !== file.path) rememberNotebookEnvironment(file.path, tab.lastEnvironment);
+      if (changingRuntime) {
+        await call("StopKernel", tab.id);
+        call("LSPCloseDoc", tab.id, tab.folder || state.project.path).catch(() => {});
+        const lastEnvironment = notebookEnvironment(file.path);
+        Object.assign(tab, {
+          lastEnvironment, python: lastEnvironment?.python || "", bundledRuntime: lastEnvironment?.bundledRuntime || false,
+          environment: null, variables: [], snapshot: false, status: "stopped",
+          kernelFolder: undefined, _lspSyncedText: undefined,
+        });
+      } else if (tab.path !== file.path) {
+        rememberNotebookEnvironment(file.path, tab.lastEnvironment);
+      }
       Object.assign(tab, {path: file.path, name: file.name, folder: file.folder, revision: file.revision, saved: savedChange});
+      if (changingRuntime) {
+        if (tab === state.active) features.editor.clearDiagnostics();
+        features.kernel.loadEnvironment(tab);
+      }
       persistSession();
       renderTabs();
       view.updateStatus();
@@ -241,6 +281,10 @@ export function createWorkspace(state, features, view) {
       handle(error);
     } finally {
       tab.saving = false;
+      if (changingRuntime) {
+        tab.busy = false;
+        if (tab === state.active) view.updateStatus();
+      }
     }
   }
 
@@ -374,7 +418,12 @@ export function createWorkspace(state, features, view) {
   }
 
   function renderProject() {
-    $("workspace-name").textContent = state.project.name;
+    const workspacePath = state.project.path;
+    const location = wslLocation(workspacePath);
+    $("workspace-name").textContent = location ? (location.path === "/" ? location.distro : basename(workspacePath)) : state.project.name;
+    const wslPill = $("workspace-wsl");
+    wslPill.hidden = !location;
+    wslPill.title = location?.distro || "";
     const body = $("project-content");
     const focused = body.contains(document.activeElement) ? document.activeElement.dataset.projectRow : null;
     const scroll = body.scrollTop;
@@ -543,6 +592,9 @@ export function createWorkspace(state, features, view) {
 
   function previewTable(rows) {
     const wrapper = element("div", "preview-scroll");
+    wrapper.tabIndex = 0;
+    wrapper.setAttribute("role", "region");
+    wrapper.setAttribute("aria-label", "File preview table");
     const table = element("table", "file-table");
     const head = table.createTHead().insertRow();
     for (const column of rows[0]) head.append(element("th", "", column));
@@ -582,8 +634,8 @@ export function createWorkspace(state, features, view) {
     if (!path) return;
     try { localStorage.setItem(lastProjectStorageKey, path); } catch {}
     const list = loadWorkspaces();
-    const key = path.toLowerCase();
-    const existing = list.find((entry) => entry.path.toLowerCase() === key);
+    const key = workspacePathKey(path);
+    const existing = list.find((entry) => workspacePathKey(entry.path) === key);
     if (existing) {
       existing.path = path;
       existing.lastOpened = Date.now();
@@ -596,14 +648,15 @@ export function createWorkspace(state, features, view) {
   }
 
   function setupWorkspaceMenu() {
-    const triggers = [$("open-folder"), $("project-picker")];
+    const trigger = $("open-folder");
     const menu = $("workspace-menu");
+    const openWSLFolder = setupWSLFolderPicker((folder, isCurrent) => setProject(folder, null, false, isCurrent));
 
     const hide = () => {
       if (menu.hidden) return;
       menu.hidden = true;
       menu.replaceChildren();
-      for (const trigger of triggers) trigger.setAttribute("aria-expanded", "false");
+      trigger.setAttribute("aria-expanded", "false");
     };
 
     const renderMenu = () => {
@@ -631,7 +684,16 @@ export function createWorkspace(state, features, view) {
         }
         await switchProject({path: "", name: "Example workspace", example: true}, [], [exampleTab()]);
       };
-      menu.append(openBtn, exampleBtn, element("div", "context-sep"));
+      menu.append(openBtn);
+      if (/Windows/i.test(navigator.userAgent)) {
+        const wslBtn = element("button", "workspace-menu-action");
+        wslBtn.type = "button";
+        wslBtn.setAttribute("role", "menuitem");
+        wslBtn.append(icon(element("span"), "folder"), element("span", "", "Open WSL Folder…"));
+        wslBtn.onclick = () => { hide(); openWSLFolder(); };
+        menu.append(wslBtn);
+      }
+      menu.append(exampleBtn, element("div", "context-sep"));
 
       const list = sortedWorkspaces(loadWorkspaces());
       const container = element("div", "workspace-menu-list");
@@ -639,14 +701,22 @@ export function createWorkspace(state, features, view) {
         container.append(element("div", "workspace-menu-empty", "No recent workspaces."));
       } else {
         for (const entry of list) {
-          const isCurrent = Boolean(state.project.path && state.project.path.toLowerCase() === entry.path.toLowerCase());
+          const isCurrent = Boolean(state.project.path && workspacePathKey(state.project.path) === workspacePathKey(entry.path));
           const row = element("div", "workspace-item" + (isCurrent ? " active" : ""));
 
           const openItem = element("button", "workspace-item-open");
           openItem.type = "button";
           openItem.setAttribute("role", "menuitem");
           openItem.title = entry.path;
-          openItem.append(element("span", "workspace-item-name", basename(entry.path)), element("span", "workspace-item-path", entry.path));
+          const label = element("span", "workspace-item-label");
+          label.append(element("span", "workspace-item-name", basename(entry.path)));
+          const location = wslLocation(entry.path);
+          if (location) {
+            const pill = element("span", "workspace-wsl", "WSL");
+            pill.title = location.distro;
+            label.append(pill);
+          }
+          openItem.append(label, element("span", "workspace-item-path", entry.path));
           openItem.onclick = async () => {
             hide();
             try {
@@ -660,7 +730,7 @@ export function createWorkspace(state, features, view) {
           const pinBtn = iconButton("pin", entry.pinned ? "Unpin workspace" : "Pin to top", (event) => {
             event.stopPropagation();
             const current = loadWorkspaces();
-            const target = current.find((item) => item.path.toLowerCase() === entry.path.toLowerCase());
+            const target = current.find((item) => workspacePathKey(item.path) === workspacePathKey(entry.path));
             if (target) {
               target.pinned = !target.pinned;
               saveWorkspaces(current);
@@ -671,7 +741,7 @@ export function createWorkspace(state, features, view) {
 
           const removeBtn = iconButton("close", "Remove from list", (event) => {
             event.stopPropagation();
-            const remaining = loadWorkspaces().filter((item) => item.path.toLowerCase() !== entry.path.toLowerCase());
+            const remaining = loadWorkspaces().filter((item) => workspacePathKey(item.path) !== workspacePathKey(entry.path));
             saveWorkspaces(remaining);
             renderMenu();
           }, "workspace-item-btn remove");
@@ -684,7 +754,7 @@ export function createWorkspace(state, features, view) {
       menu.append(container);
     };
 
-    const open = (trigger) => {
+    const open = () => {
       renderMenu();
       menu.hidden = false;
       trigger.setAttribute("aria-expanded", "true");
@@ -696,14 +766,13 @@ export function createWorkspace(state, features, view) {
       menu.style.top = Math.max(6, y) + "px";
     };
 
-    for (const trigger of triggers) trigger.onclick = () => {
-      const alreadyOpen = trigger.getAttribute("aria-expanded") === "true";
-      hide();
-      if (!alreadyOpen) open(trigger);
+    trigger.onclick = () => {
+      if (menu.hidden) open();
+      else hide();
     };
 
     document.addEventListener("pointerdown", (event) => {
-      if (!menu.hidden && !menu.contains(event.target) && !triggers.some((trigger) => trigger.contains(event.target))) hide();
+      if (!menu.hidden && !menu.contains(event.target) && !trigger.contains(event.target)) hide();
     });
     document.addEventListener("keydown", (event) => {
       if (!menu.hidden && event.key === "Escape") {
@@ -727,6 +796,16 @@ export function createWorkspace(state, features, view) {
   }
 
   async function restoreSession(session, isCurrent) {
+    const distros = new Map();
+    for (const path of [session.project, ...session.notebooks.map((entry) => entry.path)]) {
+      const location = wslLocation(path);
+      if (location) distros.set(location.distro.toLowerCase(), location.distro);
+    }
+    for (const distro of distros.values()) {
+      // WSL shares may be unavailable until their distro starts.
+      await call("WSLHome", distro).catch(() => {});
+      if (!isCurrent()) return false;
+    }
     const restored = [];
     const paths = new Set();
     let active;
@@ -735,8 +814,9 @@ export function createWorkspace(state, features, view) {
       try {
         const file = await call("Open", entry.path);
         if (!isCurrent()) return false;
-        if (paths.has(file.path)) continue;
-        paths.add(file.path);
+        const key = workspacePathKey(file.path);
+        if (paths.has(key)) continue;
+        paths.add(key);
         const tab = notebookTab(file.notebook, file.name, file);
         tab.temporary = entry.temporary;
         restored.push(tab);
@@ -762,7 +842,7 @@ export function createWorkspace(state, features, view) {
       if (!isCurrent()) return false;
     }
     if (!isCurrent()) return false;
-    const project = {path: folder, name: folder ? basename(folder) : "No workspace"};
+    const project = {path: folder, name: folder ? projectName(folder) : "No workspace"};
     if (!(await switchProject(project, files, restored, active || restored[0]))) return false;
     if (folder) recordWorkspace(folder);
     const messages = [];
@@ -780,6 +860,11 @@ export function createWorkspace(state, features, view) {
       const path = await call("InitialPath");
       if (!isCurrent()) return;
       if (path) {
+        const location = wslLocation(path);
+        if (location) {
+          await call("WSLHome", location.distro);
+          if (!isCurrent()) return;
+        }
         if (/\.ipynb$/i.test(path)) await openNotebook(path, false, isCurrent);
         else await setProject(path, null, false, isCurrent);
       } else {
@@ -827,7 +912,16 @@ export function createWorkspace(state, features, view) {
 
     setupWorkspaceMenu();
     window.mygo.on("pyxpl:project-files-changed", (request) => {
-      if (request === projectWatchRequest && state.project.path) refreshProject(true).catch(handle);
+      const workspace = state.project;
+      if (request !== projectWatchRequest || !workspace.path) return;
+      if (!wslLocation(workspace.path)) {
+        refreshProject(true).catch(handle);
+      } else if (wslWatchRefresh !== workspace) {
+        wslWatchRefresh = workspace;
+        refreshProject(true).catch(handle).finally(() => {
+          if (wslWatchRefresh === workspace) wslWatchRefresh = undefined;
+        });
+      }
     });
     return restoreStartup();
   }

@@ -1,5 +1,6 @@
 import {$, element} from "../../components/dom.js";
 import {call} from "../api/workbench.js";
+import {wslLocation} from "../workspace/paths.js";
 import {id} from "../notebook/model.js";
 import {sourceText} from "../text.js";
 import {handle, report} from "../workbench/notifications.js";
@@ -33,6 +34,7 @@ export function createEditor(state, features) {
     const statusEl = $("setting-lsp-status");
     const installBtn = $("install-lsp");
     const barBtn = $("status-lsp");
+    const wsl = wslLocation(state.active?.folder || state.project.path);
     if (lspInstalling) {
       if (statusEl) statusEl.textContent = "Installing ty for PyXPL…";
       if (installBtn) { installBtn.disabled = true; installBtn.textContent = "Installing…"; }
@@ -44,7 +46,7 @@ export function createEditor(state, features) {
       if (installBtn) { installBtn.disabled = false; installBtn.textContent = "Reinstall ty"; }
       if (barBtn) { barBtn.textContent = "LSP: " + lspInfo.server; barBtn.classList.add("ready"); barBtn.disabled = false; barBtn.title = "Python LSP active (" + lspInfo.server + ")"; }
     } else {
-      if (statusEl) statusEl.textContent = "Not installed. Install ty for library autocomplete & diagnostics.";
+      if (statusEl) statusEl.textContent = wsl ? "Install ty in the selected WSL Python environment." : "Not installed. Install ty for library autocomplete & diagnostics.";
       if (installBtn) { installBtn.disabled = false; installBtn.textContent = "Install ty"; }
       if (barBtn) { barBtn.textContent = "Install LSP"; barBtn.classList.remove("ready"); barBtn.disabled = false; barBtn.title = "Install Python language server (ty)"; }
     }
@@ -52,11 +54,12 @@ export function createEditor(state, features) {
 
   async function refreshLSPStatus(tab = state.active) {
     const python = tab?.python || "";
+    const folder = tab?.folder || state.project.path;
     let status;
     try {
-      status = await call("LSPStatus", python);
+      status = await call("LSPStatus", python, folder);
     } catch {}
-    if (tab !== state.active || python !== (tab?.python || "")) return;
+    if (tab !== state.active || python !== (tab?.python || "") || folder !== (tab?.folder || state.project.path)) return;
     lspInfo = status || {available: false};
     updateLSPUI();
     if (lspInfo.available && tab?.kind === "notebook") syncNotebookLSP(tab);
@@ -64,12 +67,13 @@ export function createEditor(state, features) {
 
   async function installLSP() {
     if (lspInstalling) return;
+    const folder = state.active?.folder || state.project.path;
     lspInstalling = true;
     updateLSPUI();
     report("Installing ty language server…");
     try {
-      await call("InstallLSP", state.active?.python || "");
-      report("Installed ty for all Python environments.");
+      await call("InstallLSP", state.active?.python || "", folder);
+      report(wslLocation(folder) ? "Installed ty in the selected WSL Python environment." : "Installed ty for all Python environments.");
     } catch (error) {
       handle(error);
     } finally {

@@ -48,6 +48,12 @@ PyXPL remembers the Python interpreter you select or run for each saved notebook
 
 On restart, PyXPL restores your last workspace and its open saved notebook tabs in order, returning to the last active notebook. Each tab uses its remembered interpreter and starts a fresh kernel when you run code. Passing a folder or notebook path at launch opens that location instead.
 
+### WSL workspaces on Windows
+
+Choose **Open WSL Folder…** from the workspace menu, select an installed distribution, and browse to the Linux folder you want to open. Use the kernel picker to select a project virtual environment or enter an absolute Linux Python path. That environment needs `ipykernel` installed. Notebook code runs in the selected distribution with the notebook's Linux folder as its working directory.
+
+The workspace, tabs, and Linux interpreter choices are restored on restart. The ty language server runs inside the distro and resolves imports using the notebook's selected Python environment. Use **Install ty** to install it into that environment.
+
 PyXPL runs local Python kernels and supports notebook format 4. Markdown rendering covers common headings, emphasis, lists, and code. Interactive IPython widgets, remote kernels, and a debugger are outside this version’s scope.
 
 ## AI cell edits

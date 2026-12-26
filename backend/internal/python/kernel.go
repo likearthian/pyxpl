@@ -14,6 +14,8 @@ import (
 	"runtime"
 	"sync"
 	"time"
+
+	"github.com/likearthian/pyxpl/backend/internal/wsl"
 )
 
 //go:embed kernel_bridge.py
@@ -50,7 +52,17 @@ func localPaths(name string) []string {
 	return paths
 }
 
-func pythonCommand(ctx context.Context, python, mode string, restoreBundledRuntime bool, args ...string) (*exec.Cmd, bool, error) {
+func pythonCommand(ctx context.Context, python, mode, folder string, restoreBundledRuntime bool, args ...string) (*exec.Cmd, bool, error) {
+	if location, inWSL := wsl.ParseUNC(folder); inWSL {
+		python, err := wslPythonExecutable(python)
+		if err != nil {
+			return nil, false, err
+		}
+		// Keep subprocesses launched by notebook code on the selected interpreter's path.
+		script := "import os, sys\nos.environ['PATH'] = os.path.dirname(sys.executable) + os.pathsep + os.environ.get('PATH', '')\n" + bridge
+		cmd, err := wsl.Command(ctx, location, python, append([]string{"-u", "-c", script, mode}, args...)...)
+		return cmd, false, err
+	}
 	if python == "" {
 		python = os.Getenv("PYXPL_PYTHON")
 	}
@@ -139,11 +151,13 @@ func (w *Runtime) getKernel(id, python, folder string, restoreBundledRuntime boo
 			return existing, nil
 		}
 	}
-	cmd, bundledRuntime, err := pythonCommand(context.Background(), python, "kernel", restoreBundledRuntime)
+	cmd, bundledRuntime, err := pythonCommand(context.Background(), python, "kernel", folder, restoreBundledRuntime)
 	if err != nil {
 		return nil, err
 	}
-	cmd.Dir = folder
+	if _, inWSL := wsl.ParseUNC(folder); !inWSL {
+		cmd.Dir = folder
+	}
 	input, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -306,10 +320,10 @@ func (w *Runtime) StopKernel(id string) {
 	}
 }
 
-func (w *Runtime) Environment(python string, restoreBundledRuntime bool) (json.RawMessage, error) {
+func (w *Runtime) Environment(python string, restoreBundledRuntime bool, folder string) (json.RawMessage, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
-	cmd, _, err := pythonCommand(ctx, python, "environment", restoreBundledRuntime)
+	cmd, _, err := pythonCommand(ctx, python, "environment", folder, restoreBundledRuntime)
 	if err != nil {
 		return nil, err
 	}

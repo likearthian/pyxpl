@@ -5,6 +5,7 @@ import {id} from "../notebook/model.js";
 import {rememberNotebookEnvironment} from "../notebook/python-environment.js";
 import {ansi, sourceText} from "../text.js";
 import {handle, report} from "../workbench/notifications.js";
+import {wslLocation} from "../workspace/paths.js";
 
 export function createKernel(state, features, view) {
   async function execute(tab, source) {
@@ -133,7 +134,7 @@ export function createKernel(state, features, view) {
       features.workspace.renderProject();
     }
     try {
-      const environment = await call("Environment", tab.python, tab.bundledRuntime);
+      const environment = await call("Environment", tab.python, tab.bundledRuntime, tab.folder || state.project.path);
       if (tab.environmentRequest === request) tab.environment = environment;
     } catch (error) {
       if (tab.environmentRequest === request) tab.environment = {packages: [], error: error?.message || String(error)};
@@ -154,29 +155,47 @@ export function createKernel(state, features, view) {
     const tab = state.active;
     if (tab?.kind !== "notebook" || tab.busy) return;
     const environment = tab.environment;
-    const currentPath = (environment?.python || tab.python || "").toLowerCase();
-    $("kernel-details").textContent = (environment?.python || tab.python || "Default Python interpreter") +
+    const folder = tab.folder || state.project.path;
+    const wsl = wslLocation(folder);
+    const comparePath = (path) => wsl ? path : path.toLowerCase();
+    const currentPath = comparePath(environment?.python || tab.python || "");
+    const dialog = $("kernel-dialog");
+    const wslPath = $("wsl-python-path");
+    const wslUse = $("use-wsl-python");
+    $("wsl-python-controls").hidden = !wsl;
+    $("browse-python").hidden = Boolean(wsl);
+    wslUse.hidden = !wsl;
+    wslPath.value = wsl ? (tab.python || environment?.python || "") : "";
+    wslUse.disabled = !wslPath.value.trim().startsWith("/");
+    wslPath.oninput = () => { wslUse.disabled = !wslPath.value.trim().startsWith("/"); };
+    wslPath.onkeydown = (event) => {
+      if (event.key !== "Enter") return;
+      event.preventDefault();
+      if (!wslUse.disabled) dialog.close("wsl");
+    };
+    $("kernel-details").textContent = (wsl ? "WSL: " + wsl.distro + "\n" : "") +
+      (environment?.python || tab.python || "Default Python interpreter") +
       (environment?.jupyter ? "\nJupyter is available." : "\nInstall ipykernel in the interpreter you want to use.");
     const list = $("kernel-list");
     const refreshBtn = $("refresh-kernels");
-    const dialog = $("kernel-dialog");
     let chosenPython = null;
     const loadList = (refresh = false) => {
       refreshBtn.disabled = true;
-      list.replaceChildren(element("div", "empty", "Discovering Python and Conda environments…"));
-      call("Interpreters", refresh).then((items) => {
+      list.replaceChildren(element("div", "empty", wsl ? "Discovering Python in " + wsl.distro + "…" : "Discovering Python and Conda environments…"));
+      const discover = wsl ? call("WSLInterpreters", folder, state.project.path) : call("Interpreters", refresh);
+      discover.then((items) => {
         refreshBtn.disabled = false;
         if (!dialog.open) return;
         list.replaceChildren();
         if (!items?.length) {
-          list.append(element("div", "empty", "No Python or Conda environments found. Use Browse to select an interpreter."));
+          list.append(element("div", "empty", wsl ? "Enter an absolute Linux path to your Python interpreter." : "No Python or Conda environments found. Use Browse to select an interpreter."));
           return;
         }
         for (const item of items) {
           const btn = element("button", "kernel-option");
           btn.type = "button";
           btn.setAttribute("role", "option");
-          const isCurrent = currentPath && item.path.toLowerCase() === currentPath;
+          const isCurrent = currentPath && comparePath(item.path) === currentPath;
           if (isCurrent) {
             btn.classList.add("active");
             btn.setAttribute("aria-selected", "true");
@@ -194,7 +213,7 @@ export function createKernel(state, features, view) {
         }
       }).catch(() => {
         refreshBtn.disabled = false;
-        if (dialog.open) list.replaceChildren(element("div", "empty", "Could not list environments. Use Browse to select an interpreter."));
+        if (dialog.open) list.replaceChildren(element("div", "empty", wsl ? "Could not list Linux environments. Enter a Python path." : "Could not list environments. Use Browse to select an interpreter."));
       });
     };
     refreshBtn.onclick = () => loadList(true);
@@ -203,11 +222,12 @@ export function createKernel(state, features, view) {
     loadList(false);
     dialog.onclose = async () => {
       const action = dialog.returnValue;
-      if (action !== "browse" && action !== "default" && action !== "select") return;
+      if (action !== "browse" && action !== "default" && action !== "select" && action !== "wsl") return;
       try {
         const python = action === "browse"
           ? await call("Pick", "python", environment?.python || state.project.path)
-          : action === "select" ? (chosenPython || "") : "";
+          : action === "select" ? (chosenPython || "") : action === "wsl" ? wslPath.value.trim() : "";
+        if (wsl && python && !python.startsWith("/")) return;
         if (action === "browse" && !python) return;
         const useDefault = action === "default";
         const unchanged = useDefault ? !tab.python && !tab.lastEnvironment : python === tab.python && !tab.bundledRuntime;
@@ -431,7 +451,9 @@ export function createKernel(state, features, view) {
     $("restart").disabled = !notebook || tab.busy || tab.status === "stopped";
     $("kernel-picker").disabled = !notebook || tab.busy;
     const envName = notebook && tab.environment?.env ? " (" + tab.environment.env + ")" : "";
-    $("kernel-label").textContent = notebook && tab.environment?.version ? "Python " + tab.environment.version + envName : "Python 3";
+    const wsl = notebook ? wslLocation(tab.folder || state.project.path) : null;
+    const pythonLabel = notebook && tab.environment?.version ? "Python " + tab.environment.version + envName : "Python 3";
+    $("kernel-label").textContent = pythonLabel + (wsl ? " · " + wsl.distro : "");
     $("kernel-dot").className = "dot " + (notebook ? tab.status : "");
     $("status-kernel").textContent = notebook ? ({
       stopped: "Kernel stopped", starting: "Starting kernel", busy: "Kernel running", ready: "Kernel idle", error: "Kernel unavailable",
