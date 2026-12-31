@@ -51,7 +51,7 @@
       <nav id="project-content" aria-label="Project files and libraries"></nav>
     </aside>
     <div id="resize-project" class="splitter vertical" role="separator" aria-orientation="vertical" aria-label="Resize project" title="Drag to resize, double-click to reset"></div>
-    <main class="editor island" aria-label="Notebook editor">
+    <main class="editor island" aria-label="Editor">
       <nav id="tabs" class="tab-strip" aria-label="Open files"></nav>
       <div id="toolbar" class="toolbar">
         <button id="save" class="tool icon-btn" title="Save (Ctrl+S)" aria-label="Save notebook" data-icon="save"></button>
@@ -72,7 +72,37 @@
       </div>
     </main>
     <div id="resize-inspector" class="splitter vertical" role="separator" aria-orientation="vertical" aria-label="Resize inspector" title="Drag to resize, double-click to reset"></div>
-    <aside id="inspector" class="inspector" aria-label="Notebook inspector">
+    <aside id="inspector" class="inspector" aria-label="Right panels">
+      <section id="database-pane" class="pane island" aria-labelledby="database-heading" hidden>
+        <div class="pane-title">
+          <h2 id="database-heading">Database</h2>
+          <div class="pane-actions">
+            <button id="new-query" class="icon-btn" type="button" title="New SQL console" aria-label="New SQL console" data-icon="terminal"></button>
+            <button id="collapse-database" class="icon-btn" type="button" title="Collapse all connections" aria-label="Collapse all connections" data-icon="layers" hidden></button>
+            <button id="add-database" class="icon-btn" type="button" title="Add connection" aria-label="Add connection" data-icon="plus"></button>
+            <button id="hide-database" class="icon-btn" type="button" title="Hide Database" aria-label="Hide Database" data-icon="minus"></button>
+          </div>
+        </div>
+        <label id="database-search" class="filter-label" hidden><span data-icon="search"></span><input id="database-filter" type="search" aria-label="Filter loaded database items" placeholder="Filter loaded items"></label>
+        <div id="database-list" class="database-list"></div>
+        <p id="database-no-results" hidden>No matching items loaded.</p>
+        <div id="database-empty" hidden>
+          <span data-icon="database"></span>
+          <strong>No connections yet</strong>
+          <p>Connect to BigQuery, PostgreSQL or Adobe Query Service to explore tables and views.</p>
+          <button id="database-start" class="primary" type="button"><span data-icon="plus"></span>Add connection</button>
+        </div>
+      </section>
+      <section id="details-pane" class="pane island" aria-labelledby="details-heading">
+        <div class="pane-title">
+          <h2 id="details-heading">Inspector</h2>
+          <div class="pane-actions">
+            <button id="clear-details" class="icon-btn" title="Clear selection" aria-label="Clear selection" data-icon="trash" disabled></button>
+            <button id="hide-details" class="icon-btn" title="Hide Inspector" aria-label="Hide Inspector" data-icon="minus"></button>
+          </div>
+        </div>
+        <div id="selection-details" tabindex="0"><p>Select a database table, column or result row to inspect it.</p></div>
+      </section>
       <section id="packages-pane" class="pane island" aria-labelledby="packages-heading">
         <div class="pane-title">
           <h2 id="packages-heading">Python packages</h2>
@@ -87,7 +117,6 @@
         </div>
         <div class="inspector-foot"><span class="dot"></span><span id="environment-label">Local Python environment</span></div>
       </section>
-      <div id="resize-packages" class="splitter horizontal" role="separator" aria-orientation="horizontal" aria-label="Resize packages and variables" title="Drag to resize, double-click to reset"></div>
       <section id="variables-pane" class="pane island" aria-labelledby="variables-heading">
         <div class="pane-title">
           <h2 id="variables-heading">Jupyter variables</h2>
@@ -104,6 +133,8 @@
       </section>
     </aside>
     <aside class="activity activity-right island" aria-label="Right workspace panels">
+      <button id="toggle-database" title="Toggle Database" aria-label="Toggle Database" aria-pressed="false" data-icon="database"></button>
+      <button id="toggle-details" class="active" title="Toggle Inspector" aria-label="Toggle Inspector" aria-pressed="true" data-icon="preview"></button>
       <button id="toggle-packages" class="active" title="Toggle Python packages" aria-label="Toggle Python packages" aria-pressed="true" data-icon="packages"></button>
       <button id="toggle-variables" class="active" title="Toggle Jupyter variables" aria-label="Toggle Jupyter variables" aria-pressed="true" data-icon="variables"></button>
     </aside>
@@ -127,6 +158,180 @@
     <span id="status-cell"></span>
     <div><span class="dot"></span><span id="status-kernel">Kernel stopped</span></div>
   </footer>
+  <dialog id="database-connection" aria-labelledby="database-connection-title">
+    <form id="database-form">
+      <div id="database-dialog-head" class="dialog-head db-dialog-head" title="Drag to move · Double-click to reset position">
+        <h2 id="database-connection-title">Add connection</h2>
+        <button id="database-close" class="icon-btn" type="button" title="Close" aria-label="Close dialog" data-icon="close"></button>
+      </div>
+      <div class="db-tabs" role="tablist" aria-label="Connection settings">
+        <button type="button" class="db-tab active" role="tab" aria-selected="true" data-db-tab="general">General</button>
+        <button type="button" class="db-tab" role="tab" aria-selected="false" data-db-tab="advanced">Advanced</button>
+      </div>
+      <div id="db-panel-general" class="database-fields" role="tabpanel">
+        <div class="db-row-equal">
+          <label>Database type
+            <select id="database-provider" name="preset">
+              <option value="postgres">PostgreSQL</option>
+              <option value="mysql">MySQL</option>
+              <option value="sqlite">SQLite</option>
+              <option value="duckdb">DuckDB</option>
+              <option value="adobe">Adobe Query Service</option>
+              <option value="bigquery">BigQuery</option>
+            </select>
+          </label>
+          <label>Connection name<input name="name" autocomplete="off" placeholder="Optional display name"></label>
+        </div>
+        <div class="db-divider"></div>
+        <fieldset id="postgres-fields" class="database-engine-fields">
+          <div class="db-row-host">
+            <label>Host<input name="host" class="db-mono" required autocomplete="off" placeholder="localhost"></label>
+            <label>Port<input name="port" class="db-mono" required type="number" min="1" max="65535" placeholder="5432"></label>
+          </div>
+          <label>Database<input name="database" class="db-mono" required autocomplete="off" placeholder="postgres"></label>
+          <div class="db-divider"></div>
+          <div class="db-row-equal">
+            <label>User<input name="user" required autocomplete="off"></label>
+            <label>Password<input name="password" type="password" autocomplete="off" placeholder="Kept in memory"></label>
+          </div>
+          <div class="db-row-equal db-row-align-end">
+            <label>SSL mode<select name="sslMode"></select></label>
+            <label>Save password
+              <select id="db-save-mode" name="saveMode">
+                <option value="session">Until app restarts</option>
+                <option value="forever">Forever (encrypted)</option>
+                <option value="never">Do not save</option>
+              </select>
+            </label>
+          </div>
+          <label id="database-auto-json" class="db-check" hidden><input name="autoJSON" type="checkbox"><span>Return nested fields as JSON</span></label>
+        </fieldset>
+        <fieldset id="file-db-fields" class="database-engine-fields" hidden disabled>
+          <div class="db-input-action">
+            <label>Database file path<input name="path" class="db-mono" required autocomplete="off" placeholder="C:\data\analytics.sqlite"></label>
+            <button id="pick-db-file" class="pill" type="button">Browse…</button>
+            <button id="create-sqlite-file" class="pill" type="button" hidden>New file…</button>
+          </div>
+          <small id="file-db-note" class="db-helper"></small>
+        </fieldset>
+        <fieldset id="bigquery-fields" class="database-engine-fields" hidden disabled>
+          <label>Authentication<select name="auth"><option value="adc">Application Default Credentials (ADC)</option><option value="service-account">Service account JSON key</option></select></label>
+          <div id="bigquery-adc" class="database-guide">
+            <div class="google-actions">
+              <button type="button" class="pill" id="check-adc">Check ADC account</button>
+              <button type="button" class="pill" id="check-cli">Check Google Cloud CLI</button>
+              <button type="button" class="pill" id="download-cli" hidden>Download installer</button>
+              <button type="button" class="primary" id="google-login" hidden>Sign in with Google &amp; connect</button>
+            </div>
+            <p id="google-setup-info" aria-live="polite"></p>
+            <p id="google-account" aria-live="polite"></p>
+            <details id="google-manual">
+              <summary>Sign in from a terminal</summary>
+              <span class="db-helper">Run with the Google Cloud CLI installed and finish in your browser.</span>
+              <div class="db-code-row"><code id="adc-command">gcloud auth application-default login</code><button type="button" class="pill" id="copy-adc">Copy</button></div>
+            </details>
+          </div>
+          <div id="bigquery-key-field" class="db-input-action" hidden>
+            <label>JSON key path<input name="credentialFile" class="db-mono" autocomplete="off" disabled placeholder="C:\keys\service-account.json"></label>
+            <button id="pick-bigquery-key" class="pill" type="button">Browse…</button>
+          </div>
+          <div id="bigquery-key-note" class="database-guide" hidden>Choose a trusted service account JSON file. PyXPL saves its path, so keep the file in place.</div>
+          <div class="db-divider"></div>
+          <div class="db-row-equal">
+            <label>Billing project ID<input name="billingProject" class="db-mono" autocomplete="off" placeholder="Auto-detect if blank"></label>
+            <label>Dataset project ID<input name="project" class="db-mono" autocomplete="off" placeholder="Optional"></label>
+          </div>
+          <label>Default dataset ID<input name="dataset" class="db-mono" autocomplete="off" placeholder="Optional"></label>
+          <small class="db-helper" id="additional-projects"></small>
+        </fieldset>
+      </div>
+      <div id="db-panel-advanced" class="database-fields" role="tabpanel" hidden>
+        <p id="db-tunnel-unsupported" class="db-helper" hidden>Proxy and SSH tunnels apply to PostgreSQL, MySQL, and Adobe Query Service connections.</p>
+        <fieldset id="db-tunnel-fields" class="database-engine-fields">
+          <label>Connection mode
+            <select id="db-tunnel-mode" name="tunnelMode">
+              <option value="direct">Direct connection</option>
+              <option value="ssh">SSH tunnel</option>
+              <option value="proxy">Proxy server</option>
+            </select>
+          </label>
+          <div id="db-ssh-fields" class="db-subfields" hidden disabled>
+            <div class="db-divider"></div>
+            <div class="db-row-host">
+              <label>SSH host<input name="sshHost" class="db-mono" autocomplete="off" placeholder="bastion.example.com"></label>
+              <label>SSH port<input name="sshPort" class="db-mono" type="number" min="1" max="65535" value="22" placeholder="22"></label>
+            </div>
+            <div class="db-row-equal">
+              <label>SSH user<input name="sshUser" autocomplete="off" placeholder="ubuntu"></label>
+              <label>Auth method
+                <select id="db-ssh-auth" name="sshAuth">
+                  <option value="password">Password</option>
+                  <option value="key">Private key file</option>
+                </select>
+              </label>
+            </div>
+            <label id="db-ssh-password-row">SSH password<input name="sshPassword" type="password" autocomplete="off" placeholder="Kept in memory"></label>
+            <div id="db-ssh-key-fields" class="db-subfields" hidden>
+              <div class="db-input-action">
+                <label>Private key path<input name="sshKeyFile" class="db-mono" autocomplete="off" placeholder="C:\Users\you\.ssh\id_ed25519"></label>
+                <button id="pick-ssh-key" class="pill" type="button">Browse…</button>
+              </div>
+              <label>Key passphrase<input name="sshPassphrase" type="password" autocomplete="off" placeholder="Optional · kept in memory"></label>
+            </div>
+            <small class="db-helper">Uses your local ~/.ssh/known_hosts file for host key verification when present. SSH passwords and passphrases stay in memory only.</small>
+          </div>
+          <div id="db-proxy-fields" class="db-subfields" hidden disabled>
+            <div class="db-divider"></div>
+            <label>Proxy URL<input name="proxyUrl" class="db-mono" autocomplete="off" placeholder="socks5://127.0.0.1:1080"></label>
+            <small class="db-helper">Supports SOCKS5 (socks5://user:pass@host:port) and HTTP CONNECT (http://user:pass@host:port) proxies.</small>
+          </div>
+        </fieldset>
+      </div>
+      <p id="database-form-status" role="status" aria-live="polite"></p>
+      <div class="dialog-actions db-dialog-actions">
+        <button type="button" class="pill" id="cancel-google-login" hidden>Cancel sign-in</button>
+        <button id="database-cancel" class="pill" type="button">Cancel</button>
+        <button id="database-test" class="pill" type="button">Test connection</button>
+        <button class="primary" type="submit">Save &amp; connect</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="database-login" aria-labelledby="database-login-title">
+    <form id="database-login-form">
+      <div class="dialog-head db-dialog-head">
+        <h2 id="database-login-title">Sign in</h2>
+        <button id="database-login-close" class="icon-btn" type="button" title="Close" aria-label="Close login" data-icon="close"></button>
+      </div>
+      <div class="database-fields">
+        <p id="database-login-target" class="db-helper"></p>
+        <div class="db-row-equal">
+          <label>User<input name="user" required autocomplete="off"></label>
+          <label>Password<input name="password" type="password" autocomplete="off" autofocus></label>
+        </div>
+        <label>Save password
+          <select name="saveMode">
+            <option value="session">Until app restarts</option>
+            <option value="forever">Forever (encrypted)</option>
+            <option value="never">Do not save</option>
+          </select>
+        </label>
+      </div>
+      <p id="database-login-status" role="status" aria-live="polite"></p>
+      <div class="dialog-actions db-dialog-actions">
+        <button id="database-login-modify" class="pill" type="button">Modify connection…</button>
+        <button id="database-login-cancel" class="pill" type="button">Cancel</button>
+        <button class="primary" type="submit">Connect</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="database-preview" aria-labelledby="database-preview-title">
+    <form method="dialog" class="dialog-head">
+      <h2 id="database-preview-title"></h2>
+      <button class="icon-btn" type="submit" aria-label="Close preview" data-icon="close"></button>
+    </form>
+    <p id="database-preview-status" role="status"></p>
+    <div id="database-preview-data"></div>
+  </dialog>
   <dialog id="ai-edit-dialog" aria-labelledby="ai-edit-title">
     <form id="ai-edit-form">
       <h2 id="ai-edit-title">AI Edit</h2>
@@ -159,11 +364,40 @@
       </div>
     </form>
   </dialog>
+  <dialog id="database-confirm"><form method="dialog">
+    <h2></h2><p></p><pre></pre>
+    <div class="dialog-actions"><button value="cancel" autofocus>Cancel</button><button value="accept" class="danger"></button></div>
+  </form></dialog>
+  <dialog id="sql-export-dialog" aria-labelledby="sql-export-title"><form method="dialog">
+    <h2 id="sql-export-title">Execute to file</h2>
+    <label class="setting-row">Format
+      <select id="sql-export-format" autofocus>
+        <option value="csv">CSV (.csv)</option>
+        <option value="xlsx">Excel (.xlsx)</option>
+        <option value="json">JSON (.json)</option>
+        <option value="parquet">Parquet (.parquet)</option>
+      </select>
+    </label>
+    <div class="dialog-actions"><button value="cancel">Cancel</button><button value="accept" class="primary">Choose file…</button></div>
+  </form></dialog>
   <dialog id="close-dialog"><form method="dialog">
     <h2>Discard unsaved changes?</h2>
-    <p>Save the affected notebooks before closing to keep your edits and outputs.</p>
+    <p>Save open notebooks and SQL files before closing to keep your edits.</p>
     <div class="dialog-actions"><button value="cancel" autofocus>Cancel</button><button value="discard" class="danger">Discard</button></div>
   </form></dialog>
+  <dialog id="create-folder-dialog" aria-labelledby="create-folder-title">
+    <form id="create-folder-form">
+      <h2 id="create-folder-title">New folder</h2>
+      <p id="create-folder-parent"></p>
+      <label for="create-folder-name">Folder name</label>
+      <input id="create-folder-name" type="text" autocomplete="off" spellcheck="false" required placeholder="Folder name">
+      <p id="create-folder-error" role="alert"></p>
+      <div class="dialog-actions">
+        <button id="create-folder-cancel" type="button">Cancel</button>
+        <button id="create-folder-submit" class="primary" type="submit">Create</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="wsl-folder-dialog" aria-labelledby="wsl-folder-title">
     <form id="wsl-folder-form">
       <h2 id="wsl-folder-title">Open WSL Folder</h2>

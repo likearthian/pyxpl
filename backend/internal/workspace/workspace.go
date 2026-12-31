@@ -58,6 +58,34 @@ func (w *Workspace) Files(folder string) ([]FileEntry, error) {
 	return files, nil
 }
 
+func (w *Workspace) CreateFolder(parent, name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`+"\x00") || filepath.Base(name) != name {
+		return "", errors.New("Enter a valid folder name")
+	}
+	parent, err := filepath.Abs(parent)
+	if err != nil {
+		return "", err
+	}
+	w.fileMu.Lock()
+	defer w.fileMu.Unlock()
+	info, err := os.Stat(parent)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", errors.New("Parent path is not a folder")
+	}
+	target := filepath.Join(parent, name)
+	if err := os.Mkdir(target, 0o755); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return "", errors.New("A file or folder with that name already exists")
+		}
+		return "", err
+	}
+	return target, nil
+}
+
 func HideExplorerEntry(name string) bool {
 	return strings.HasPrefix(name, ".") || name == "__pycache__" || name == "node_modules"
 }

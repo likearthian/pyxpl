@@ -30,3 +30,35 @@ func TestNotebookRoundTripAndExternalEdit(t *testing.T) {
 		t.Fatal("overwrote an external edit")
 	}
 }
+
+func TestCreateFolder(t *testing.T) {
+	workbench := &Workspace{}
+	root := t.TempDir()
+
+	created, err := workbench.CreateFolder(root, "notebooks")
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(created)
+	if err != nil || !info.IsDir() {
+		t.Fatalf("expected created folder %s: %v", created, err)
+	}
+
+	if _, err := workbench.CreateFolder(root, "notebooks"); err == nil {
+		t.Fatal("expected error for duplicate folder")
+	}
+
+	for _, invalid := range []string{"", "   ", ".", "..", "a/b", `a\b`} {
+		if _, err := workbench.CreateFolder(root, invalid); err == nil {
+			t.Fatalf("expected error for invalid folder name %q", invalid)
+		}
+	}
+
+	file := filepath.Join(root, "note.txt")
+	if err := os.WriteFile(file, []byte("hi"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workbench.CreateFolder(file, "child"); err == nil {
+		t.Fatal("expected error when parent is a file")
+	}
+}

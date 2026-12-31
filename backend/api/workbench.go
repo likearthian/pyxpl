@@ -1,11 +1,16 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"io"
 	"io/fs"
+	"os"
+	"path/filepath"
 
 	"github.com/likearthian/pyxpl/backend/gateway"
 	"github.com/likearthian/pyxpl/backend/internal/aiedit"
+	"github.com/likearthian/pyxpl/backend/internal/database"
 	"github.com/likearthian/pyxpl/backend/internal/python"
 	"github.com/likearthian/pyxpl/backend/internal/workspace"
 	"github.com/likearthian/pyxpl/backend/internal/wsl"
@@ -15,6 +20,10 @@ type Workbench struct {
 	*gateway.Desktop
 	*python.Runtime
 	*workspace.Workspace
+	database.Service
+	*database.Introspector
+	database.GoogleSetup
+	database.Queries
 	manifest []byte
 }
 
@@ -65,11 +74,39 @@ func Run(initialPath string, manifest []byte, web fs.FS) error {
 	runtime, stopPython := python.NewRuntime()
 	defer stopPython()
 	defer stopWatching()
-	workbench := &Workbench{
-		Desktop:   desktop,
-		Runtime:   runtime,
-		Workspace: workspace.NewWorkspace(python.PreviewParquet),
-		manifest:  manifest,
+	var cache string
+	if dir, err := os.UserCacheDir(); err == nil {
+		cache = filepath.Join(dir, "PyXPL", "schema")
 	}
+	workbench := &Workbench{
+		Introspector: database.NewIntrospector(cache),
+		Desktop:      desktop,
+		Runtime:      runtime,
+		Workspace:    workspace.NewWorkspace(python.PreviewParquet),
+		manifest:     manifest,
+	}
+	defer database.StopIntrospection(workbench.Introspector)
+	defer workbench.CancelBigQuerySignIn()
+	defer workbench.StopQueries()
 	return gateway.Run(desktop, workbench, web)
+}
+
+func (w *Workbench) ExportAllCSV(id string) (string, error) {
+	return gateway.SaveStream(w.Desktop, "Export all query rows", "results.csv", "csv", func(out io.Writer) error {
+		return database.StreamCSV(&w.Queries, id, out)
+	})
+}
+
+func (w *Workbench) ExecuteQueryCSV(ctx context.Context, id string, c database.Connection, billing, sql string) (string, error) {
+	return w.ExecuteQueryFile(ctx, id, c, billing, sql, "csv")
+}
+
+func (w *Workbench) ExecuteQueryFile(ctx context.Context, id string, c database.Connection, billing, sql, format string) (string, error) {
+	ext, err := database.ExportExtension(format)
+	if err != nil {
+		return "", err
+	}
+	return gateway.SaveStream(w.Desktop, "Execute query to file", "results."+ext, ext, func(out io.Writer) error {
+		return w.Queries.ExecuteExport(ctx, id, c, billing, sql, format, out)
+	})
 }

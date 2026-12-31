@@ -1,6 +1,15 @@
 export const $ = (id) => document.getElementById(id);
 
 const icons = {
+  format: '<path d="M3 5h18M8 10h13M8 15h10M3 20h13M3 10l2 2-2 2"/>',
+  estimate: '<rect x="4" y="2" width="16" height="20" rx="2"/><path d="M8 7h8M8 12h2m4 0h2m-8 5h2m4 0h2"/>',
+  more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
+  bigquery: '<circle cx="10" cy="10" r="8"/><path d="m16 16 6 6M6 12v-2m4 4V6m4 6V9"/>',
+  project: '<rect x="3" y="5" width="15" height="16" rx="2"/><path d="M7 2h12a2 2 0 0 1 2 2v13"/>',
+  schema: '<path d="M8 3h8v6H8zM2 15h8v6H2zm12 0h8v6h-8zM12 9v3m-6 3v-3h12v3"/>',
+  partition: '<path d="M10 19H3V4h7l2 3h8v4M12 13h10v9H12zm0 3h10m-6 0v6"/>',
+  column: '<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M10 3v18M5 9h14m-14 6h14"/>',
+  preview: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
   help: '<circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 4.5 2.6C12.5 12.2 12 13 12 14m0 3h.01"/>',
   chevron: '<path d="m6 9 6 6 6-6"/>',
   right: '<path d="m9 6 6 6-6 6"/>',
@@ -18,8 +27,10 @@ const icons = {
   notebook: '<rect x="5" y="3" width="15" height="18" rx="2"/><path d="M9 3v18M3 7h4m-4 5h4m-4 5h4m5-9h4m-4 4h4"/>',
   file: '<path d="M6 3h8l4 4v14H6zm8 0v5h4M9 12h6m-6 4h6"/>',
   table: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M3 14h18M9 9v11"/>',
+  database: '<ellipse cx="12" cy="5.5" rx="8" ry="3.5"/><path d="M4 5.5v13c0 1.9 3.6 3.5 8 3.5s8-1.6 8-3.5v-13M4 12c0 1.9 3.6 3.5 8 3.5s8-1.6 8-3.5"/>',
   search: '<circle cx="10" cy="10" r="5.5"/><path d="m14 14 5 5"/>',
   save: '<path d="M4 4h13l3 3v13H4Zm4 0v6h8V4M8 20v-6h8v6"/>',
+  export: '<path d="M12 3v12m-4-4 4 4 4-4M4 16v5h16v-5"/>',
   stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
   play: '<path d="m8 5 11 7-11 7Z"/>',
   up: '<path d="M12 19V5m-5 5 5-5 5 5"/>',

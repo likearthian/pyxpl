@@ -51,7 +51,7 @@ export function createWorkspace(state, features, view) {
   }
 
   function hasChanges(tab) {
-    return tab.kind === "notebook" && tab.change !== tab.saved;
+    return ["notebook", "sql"].includes(tab.kind) && tab.change !== tab.saved;
   }
 
   function updateUnsaved() {
@@ -70,7 +70,7 @@ export function createWorkspace(state, features, view) {
     view.updateStatus();
     updateUnsaved();
     if (wasTemporary) persistSession();
-    features.editor.scheduleLSPSync(tab);
+    if (tab.kind === "notebook") features.editor.scheduleLSPSync(tab);
   }
 
   function activate(tab) {
@@ -149,6 +149,7 @@ export function createWorkspace(state, features, view) {
     if (!isCurrent()) return;
     const opened = tabs.find((tab) => tab.path === preview.path);
     if (opened) return showFileTab(opened, temporary);
+    if (/\.sql$/i.test(entry.path) && !preview.truncated) return features.database.openSQL(null, preview.text || "", entry);
     addTab({id: id(), kind: "preview", ...preview, scroll: 0}, temporary);
   }
 
@@ -238,6 +239,7 @@ export function createWorkspace(state, features, view) {
 
   async function saveNotebook(as = false) {
     const tab = state.active;
+    if (tab?.kind === "sql") return features.database.saveSQL(tab);
     if (tab?.kind !== "notebook" || tab.saving) return;
     tab.saving = true;
     let changingRuntime = false;
@@ -296,6 +298,7 @@ export function createWorkspace(state, features, view) {
   }
 
   async function closeTab(tab) {
+    if (tab.kind === "sql" && tab.busy) return report("Stop the query before closing this tab.");
     if (tab.busy || tab.saving) return report("Wait for the current operation or interrupt the kernel.");
     if (hasChanges(tab) && !(await confirmDiscard())) return;
     const index = tabs.indexOf(tab);
@@ -312,6 +315,10 @@ export function createWorkspace(state, features, view) {
   }
 
   function releaseTab(tab) {
+    if (tab.kind === "sql") {
+      tab.releaseResults();
+      tab.cm.destroy();
+    }
     if (state.projectNotebook === tab) state.projectNotebook = tabs.findLast((item) => item.kind === "notebook") || null;
     if (tab.kind === "notebook") {
       call("StopKernel", tab.id).catch(handle);
@@ -356,10 +363,11 @@ export function createWorkspace(state, features, view) {
     if (changed || !watch) renderProject();
   }
 
-  function projectRow({key, name, glyph, detail, open, selected, action, pin}, depth) {
+  function projectRow({key, name, glyph, detail, open, selected, folder, action, pin}, depth) {
     const button = element("button", "tree-row");
     button.type = "button";
     button.dataset.projectRow = key;
+    if (folder) button.dataset.projectFolder = folder;
     button.style.setProperty("--depth", depth);
     button.title = detail ? name + " · " + detail : name;
     button.classList.toggle("active", Boolean(selected));
@@ -379,18 +387,20 @@ export function createWorkspace(state, features, view) {
     return button;
   }
 
-  function treeEntry(entry, depth, group) {
+  function treeEntry(entry, depth, group, parentPath = "") {
     const open = expanded.has(entry.path);
     const book = entry.path === "example-notebook" || /\.ipynb$/i.test(entry.name);
     const glyph = entry.dir ? "folder" : book ? "notebook"
       : /\.(csv|tsv)$/i.test(entry.name) ? "table"
       : /\.json$/i.test(entry.name) ? "variables" : "file";
+    const folder = group === "workspace" && state.project.path ? (entry.dir ? entry.path : parentPath) : "";
     return projectRow({
       key: group + ":" + entry.path,
       name: entry.name,
       glyph,
       detail: entry.detail,
       open: entry.dir ? open : undefined,
+      folder,
       selected: (state.active?.path && state.active.path === entry.path) || (state.active?.example && !state.active.path && entry.path === "example-notebook"),
       pin: entry.dir ? null : () => openProjectFile(entry, book, false),
       action: async (event) => {
@@ -429,9 +439,9 @@ export function createWorkspace(state, features, view) {
     const scroll = body.scrollTop;
     const content = document.createDocumentFragment();
 
-    function branch(key, name, glyph, depth, detail) {
+    function branch(key, name, glyph, depth, detail, folder = "") {
       const open = projectBranches.has(key);
-      const row = projectRow({key, name, glyph, detail, open, action: () => {
+      const row = projectRow({key, name, glyph, detail, open, folder, action: () => {
         if (open) projectBranches.delete(key);
         else projectBranches.add(key);
         renderProject();
@@ -441,18 +451,18 @@ export function createWorkspace(state, features, view) {
       return open;
     }
 
-    function append(entries, depth, group) {
+    function append(entries, depth, group, parentPath = "") {
       for (const entry of entries || []) {
-        content.append(treeEntry(entry, depth, group));
+        content.append(treeEntry(entry, depth, group, parentPath));
         if (entry.dir && expanded.has(entry.path)) {
-          append(folders.get(entry.path), depth + 1, group);
+          append(folders.get(entry.path), depth + 1, group, entry.path);
         }
       }
     }
 
     if (!state.project.path && !state.project.example) {
       content.append(element("p", "tree-hint", "Open a folder to browse its files."));
-    } else if (branch("workspace", state.project.name, "folder", 0, state.project.path)) {
+    } else if (branch("workspace", state.project.name, "folder", 0, state.project.path, state.project.path)) {
       if (state.project.example) {
         folders.set("example-data", [{name: "orders.csv", path: "example-csv"}]);
         append([
@@ -461,7 +471,7 @@ export function createWorkspace(state, features, view) {
           {name: "README.md", path: "example-readme"},
         ], 1, "workspace");
       } else if (folders.get(state.project.path)?.length) {
-        append(folders.get(state.project.path), 1, "workspace");
+        append(folders.get(state.project.path), 1, "workspace", state.project.path);
       } else {
         content.append(element("p", "tree-hint", "This folder is empty."));
       }
@@ -487,6 +497,9 @@ export function createWorkspace(state, features, view) {
     }
 
     if (branch("scratches", "Scratches and Consoles", "terminal", 0)) {
+      for (const tab of tabs.filter(item => item.kind === "sql")) {
+        content.append(projectRow({key: "sql:" + tab.id, name: tab.name, glyph: "terminal", selected: tab === state.active, action: () => activate(tab)}, 1));
+      }
       for (const tab of tabs.filter((item) => item.kind === "notebook" && !item.path && !item.example)) {
         content.append(projectRow({key: "scratch:" + tab.id, name: tab.name, glyph: "notebook",
           selected: tab === state.active, action: () => activate(tab)}, 1));
@@ -536,9 +549,13 @@ export function createWorkspace(state, features, view) {
       const item = element("div", "tab" + (tab === state.active ? " active" : "") + (tab.temporary ? " temporary" : ""));
       const open = element("button");
       open.dataset.tabControl = tab.id + "open";
-      open.title = tab.temporary ? (tab.path || tab.name) + " · Temporary preview" : tab.path || tab.name;
+      const baseTitle = tab.temporary ? (tab.path || tab.name) + " · Temporary preview" : tab.path || tab.name;
+      open.title = tab.kind === "sql" && tab.ownerLabel ? baseTitle + " · " + tab.ownerLabel + (tab.dialectLabel ? " (" + tab.dialectLabel + ")" : "") : baseTitle;
       if (tab === state.active) open.setAttribute("aria-current", "page");
-      open.append(icon(element("span", "tab-icon"), tab.kind === "notebook" ? "notebook" : "file"), element("span", "", tab.name));
+      open.append(icon(element("span", "tab-icon"), tab.kind === "notebook" ? "notebook" : tab.kind === "sql" ? "terminal" : "file"), element("span", "", tab.name));
+      if (tab.kind === "sql" && tab.ownerLabel) {
+        open.append(element("span", "tab-conn", tab.ownerLabel));
+      }
       open.onclick = () => activate(tab);
       item.append(open);
       if (hasChanges(tab)) {
@@ -567,6 +584,13 @@ export function createWorkspace(state, features, view) {
     features.editor.destroyEditors();
     const root = $("document");
     root.replaceChildren();
+    const sql = state.active?.kind === "sql";
+    $("toolbar").hidden = sql;
+    root.closest(".editor").classList.toggle("sql-active", sql);
+    if (sql) {
+      features.database.mountSQL(state.active, root);
+      return;
+    }
     if (!state.active) {
       const empty = element("div", "empty-editor");
       empty.append(element("h1", "", "Open a notebook"), element("p", "", "Open an .ipynb file or start a new notebook."));
@@ -887,6 +911,50 @@ export function createWorkspace(state, features, view) {
     }
   }
 
+  function createFolder(parentFolder) {
+    const parent = parentFolder || state.project.path;
+    if (!parent) return;
+    const dialog = $("create-folder-dialog");
+    const form = $("create-folder-form");
+    const input = $("create-folder-name");
+    const errorEl = $("create-folder-error");
+    const submit = $("create-folder-submit");
+    const cancel = $("create-folder-cancel");
+    $("create-folder-parent").textContent = parent;
+    input.value = "";
+    errorEl.textContent = "";
+    submit.disabled = false;
+    cancel.onclick = () => dialog.close();
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      const name = input.value.trim();
+      if (!name) {
+        errorEl.textContent = "Enter a valid folder name";
+        input.focus();
+        return;
+      }
+      submit.disabled = true;
+      errorEl.textContent = "";
+      try {
+        await call("CreateFolder", parent, name);
+        dialog.close();
+        projectBranches.add("workspace");
+        if (workspacePathKey(parent) !== workspacePathKey(state.project.path)) {
+          expanded.add(parent);
+        }
+        await refreshProject();
+        report("Created folder " + name);
+      } catch (error) {
+        errorEl.textContent = error?.message || String(error);
+        input.focus();
+      } finally {
+        submit.disabled = false;
+      }
+    };
+    dialog.showModal();
+    input.focus();
+  }
+
   function setup() {
     window.requestWorkbenchClose = async () => {
       if (!tabs.some(hasChanges) || await confirmDiscard()) await call("CloseWindow");
@@ -927,7 +995,7 @@ export function createWorkspace(state, features, view) {
   }
 
   return {
-    tabs, activate, choose, closeTab, edit, newNotebook, refreshProject,
+    tabs, addTab, activate, choose, closeTab, createFolder, edit, updateUnsaved, newNotebook, refreshProject,
     renderDocument, renderProject, renderTabs, saveNotebook, setup, updateRestartBlocker, updateStatus,
   };
 }

@@ -79,10 +79,140 @@ Return a proxy object that delegates method calls to a parent or sibling class.`
 Build an immutable sequence.`,type:`type(object) -> type
 Return the type of an object.`,vars:`vars([object]) -> dict
 Return the __dict__ attribute for a module, class, or instance.`,zip:`zip(*iterables, strict=False) -> iterator
-Yield tuples aggregating elements from each iterable.`},J0=Object.keys(wn).map((e)=>({label:e,type:"function"})),eb=[...Z0,...J0],tb=/\x1b\[[0-?]*[ -/]*[@-~]/g;function kn(e,t){let i=Sn.parser.parse(t),n=0;if(bs(i,$u,(s,r,o)=>{if(s>n)e.append(document.createTextNode(t.slice(n,s)));let l=document.createElement("span");l.className=o,l.textContent=t.slice(s,r),e.append(l),n=r}),n<t.length)e.append(document.createTextNode(t.slice(n)))}function zs(e,t){let i=t.split(/(`[^`]+`)/g);for(let n of i)if(n.startsWith("`")&&n.endsWith("`")&&n.length>2){let s=document.createElement("code");s.textContent=n.slice(1,-1),e.append(s)}else if(n)e.append(document.createTextNode(n))}function ib(e){let t=document.createElement("div");t.className="cm-hover-tip";let i=e.length>2000?e.slice(0,2000)+`
-…`:e;if(i.includes("```")){let l=/```[a-zA-Z0-9_-]*\n([\s\S]*?)```/g,a=0,h;while((h=l.exec(i))!==null){let c=i.slice(a,h.index).replace(/^---+$/gm,"").trim();if(c){let d=document.createElement("div");d.className="cm-hover-doc",zs(d,c),t.append(d)}let u=document.createElement("pre");u.className="cm-hover-code",kn(u,h[1].trimEnd()),t.append(u),a=l.lastIndex}let f=i.slice(a).replace(/^---+$/gm,"").trim();if(f){let c=document.createElement("div");c.className="cm-hover-doc",zs(c,f),t.append(c)}return t}let n=i.split(`
-`),s=n[0]||"",r=n.slice(1).join(`
-`).trim(),o=document.createElement("pre");if(o.className="cm-hover-code",kn(o,s),t.append(o),r){let l=document.createElement("div");l.className="cm-hover-doc",zs(l,r),t.append(l)}return t}
+Yield tuples aggregating elements from each iterable.`},J0=Object.keys(wn).map((e)=>({label:e,type:"function"})),eb=[...Z0,...J0],tb=/\x1b\[[0-?]*[ -/]*[@-~]/g;function kn(e,t){let i=Sn.parser.parse(t),n=0;if(bs(i,$u,(s,r,o)=>{if(s>n)e.append(document.createTextNode(t.slice(n,s)));let l=document.createElement("span");l.className=o,l.textContent=t.slice(s,r),e.append(l),n=r}),n<t.length)e.append(document.createTextNode(t.slice(n)))}
+function renderHoverInline(container, text) {
+  const tokens = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*)/g;
+  let offset = 0;
+  for (const match of text.matchAll(tokens)) {
+    container.append(text.slice(offset, match.index));
+    const marker = match[0][0];
+    const strong = match[0].startsWith("**");
+    const node = document.createElement(marker === "`" ? "code" : strong ? "strong" : "em");
+    node.textContent = match[0].slice(strong ? 2 : 1, strong ? -2 : -1);
+    container.append(node);
+    offset = match.index + match[0].length;
+  }
+  container.append(text.slice(offset));
+}
+
+function renderHoverTooltip(source) {
+  const tooltip = document.createElement("div");
+  tooltip.className = "cm-hover-tip";
+  const body = document.createElement("div");
+  body.className = "cm-hover-doc";
+  const lines = source.replace(/\r\n?/g, "\n").split("\n");
+
+  function addCode(parent, text, language) {
+    const block = document.createElement("pre");
+    block.className = "cm-hover-code";
+    if (language === "python" || language === "py") kn(block, text);
+    else block.textContent = text;
+    parent.append(block);
+  }
+
+  // IPython labels each part of a plain-text inspection result.
+  const inspection = /^(Signature|Call signature|Init signature|Type|String form|File|Length|Docstring|Class docstring|Init docstring|Call docstring):\s*(.*)$/i;
+  const firstLine = lines[0];
+  if (!inspection.test(firstLine) && !firstLine.startsWith("```") &&
+      /^(?:async def |def |class |[\w.]+\()/.test(firstLine)) {
+    addCode(tooltip, lines.shift(), "python");
+  }
+
+  let section = "";
+  let paragraph = [];
+  let list = null;
+  let parameters = null;
+  let description = null;
+  function flushParagraph() {
+    if (!paragraph.length) return;
+    const node = document.createElement("p");
+    renderHoverInline(node, paragraph.join(" "));
+    (description || body).append(node);
+    paragraph = [];
+  }
+
+  function heading(title) {
+    flushParagraph();
+    section = title.toLowerCase().replace(/:$/, "");
+    list = parameters = description = null;
+    const node = document.createElement("h4");
+    node.textContent = title;
+    body.append(node);
+  }
+
+  for (let index = 0; index < lines.length; index++) {
+    const raw = lines[index];
+    const line = raw.trim();
+    const fence = /^```\s*([\w+-]*)$/.exec(line);
+    const field = inspection.exec(line);
+    const markdownHeading = /^(?:#{1,6}\s+(.+)|\*\*(Parameters|Returns|Yields|Raises|Notes|Warnings|Examples|See Also):?\*\*:?)$/i.exec(line);
+    const numpyHeading = line && /^-{3,}$/.test(lines[index + 1]?.trim() || "");
+    const item = /^([-*+]|\d+\.)\s+(.+)$/.exec(line);
+    const parameter = /^([*\w][\w*, ]*)\s+:\s*(.+)$/.exec(line);
+
+    if (fence) {
+      flushParagraph();
+      list = null;
+      const code = [];
+      while (++index < lines.length && !/^```\s*$/.test(lines[index].trim())) code.push(lines[index]);
+      const target = tooltip.childElementCount === 0 && !body.childElementCount ? tooltip : description || body;
+      addCode(target, code.join("\n").trimEnd(), fence[1].toLowerCase());
+    } else if (field) {
+      heading(field[1]);
+      if (/signature/i.test(field[1])) {
+        const signature = field[2] ? [field[2]] : [];
+        if (!signature.length && lines[index + 1]?.trim() && !inspection.test(lines[index + 1])) {
+          signature.push(lines[++index]);
+        }
+        while (/^\s+\S|^\s*\)/.test(lines[index + 1] || "")) signature.push(lines[++index]);
+        addCode(body, signature.join("\n").trimEnd(), "python");
+      } else if (field[2]) paragraph.push(field[2]);
+    } else if (markdownHeading || numpyHeading) {
+      heading(markdownHeading ? markdownHeading[1] || markdownHeading[2] : line);
+      if (numpyHeading) index++;
+    } else if (!line || /^-{3,}$/.test(line)) {
+      flushParagraph();
+      list = null;
+    } else if (parameter && /^(parameters|other parameters|returns|yields|raises|attributes)$/.test(section)) {
+      flushParagraph();
+      list = null;
+      if (!parameters) {
+        parameters = document.createElement("dl");
+        body.append(parameters);
+      }
+      const term = document.createElement("dt");
+      const name = document.createElement("code");
+      name.textContent = parameter[1].trim();
+      term.append(name, " · ");
+      renderHoverInline(term, parameter[2]);
+      description = document.createElement("dd");
+      parameters.append(term, description);
+    } else if (/^>>>\s/.test(line)) {
+      flushParagraph();
+      list = null;
+      const example = [line];
+      while (lines[index + 1]?.trim()) example.push(lines[++index].trimEnd());
+      addCode(description || body, example.join("\n"), "");
+    } else if (item) {
+      flushParagraph();
+      const tag = item[1].endsWith(".") ? "OL" : "UL";
+      if (list?.tagName !== tag) {
+        list = document.createElement(tag);
+        (description || body).append(list);
+      }
+      const node = document.createElement("li");
+      renderHoverInline(node, item[2]);
+      list.append(node);
+    } else {
+      list = null;
+      paragraph.push(line);
+    }
+  }
+
+  flushParagraph();
+  if (body.childElementCount) tooltip.append(body);
+  return tooltip;
+}
 function renderSignatureTooltip(signature) {
   const tooltip = document.createElement("div");
   tooltip.className = "cm-sig-tip";
@@ -90,7 +220,7 @@ function renderSignatureTooltip(signature) {
   line.className = "cm-sig-line";
   tooltip.append(line);
 
-  const {label, activeParameter} = signature;
+  const {label, highlightParameter = signature.activeParameter} = signature;
   const argumentsStart = label.indexOf("(") + 1;
   // Built-in fallback signatures only provide a label.
   const parameters = signature.parameters?.length ? signature.parameters
@@ -99,8 +229,8 @@ function renderSignatureTooltip(signature) {
       .filter((parameter) => parameter && parameter !== "*" && parameter !== "/");
   let searchFrom = argumentsStart;
   let activeStart = -1;
-  const active = parameters[activeParameter];
-  for (const parameter of parameters.slice(0, activeParameter + 1)) {
+  const active = parameters[highlightParameter];
+  for (const parameter of parameters.slice(0, highlightParameter + 1)) {
     activeStart = label.indexOf(parameter, searchFrom);
     if (activeStart < 0) break;
     searchFrom = activeStart + parameter.length;
@@ -219,7 +349,7 @@ function completionKeymap(key) {
   return Be.highest(Pt.of(jo.map((binding) =>
     binding.run === Gg ? {...binding, key: acceptKey} : binding)));
 }
-function hb(e,t={}){let i=new pt,n=new pt,s=new pt,r=new pt,completionKeys=new pt,o=(g)=>g?[Gh(),Yh()]:[],l=(g)=>g?P.lineWrapping:[],a=(g)=>F.tabSize.of(g),h=(g)=>Bt.of(" ".repeat(g)),f=async(g)=>{let y=g.state.doc.lineAt(g.pos),k=y.number-1,T=g.pos-y.from,v=y.text.slice(0,T),S=g.matchBefore(/[\w.]+/);if(!S&&!g.explicit)return null;if(S&&S.from===S.to&&!g.explicit)return null;let w=[];if(t.onLSPComplete)try{let E=await t.onLSPComplete(k,T);if(Array.isArray(E)&&E.length)for(let q of E){if(!q?.label)continue;let j=ab(q.kind),de=q.insertText||q.label;w.push({label:q.label,type:j,detail:q.detail||void 0,apply:insertsCall(j)?Bu(de):de,boost:Eu(q.label)})}}catch{}let M=/^\s*(?:import|from)\s+([A-Za-z0-9_]*)$/.exec(v);if(M){let E=M[1];if(!E&&!g.explicit)return null;let q=new Map;for(let j of w)q.set(j.label,j);for(let j of K0)if(!q.has(j))q.set(j,{label:j,type:"namespace"});if(t.getPackages)for(let j of t.getPackages()){let de=j?j.replace(/-/g,"_"):"";if(de&&!q.has(de))q.set(de,{label:de,type:"namespace"})}return{from:g.pos-E.length,options:Array.from(q.values()),validFor:/^[A-Za-z0-9_]*$/}}let D=[],L=null,B=null;if(t.onComplete)try{let E=await t.onComplete(g.state.doc.toString(),g.pos);if(E&&Array.isArray(E.matches)&&E.matches.length){let q=E.types||{};L=typeof E.start==="number"?E.start:S?S.from:g.pos,B=typeof E.end==="number"?E.end:g.pos;for(let j of E.matches){let de=lb(q[j]);D.push({label:j,type:de,apply:insertsCall(de)?Bu(j):j,boost:Eu(j)})}}}catch{}let R=g.matchBefore(/[A-Za-z_]\w*/);if((R&&R.from>0?g.state.doc.sliceString(R.from-1,R.from):"")==="."||S&&S.text.includes(".")){let E=new Map;for(let q of w)E.set(q.label,q);for(let q of D)if(!E.has(q.label))E.set(q.label,q);if(!E.size)return null;return{from:R?R.from:L??g.pos,to:B??g.pos,options:Array.from(E.values()),validFor:/^[A-Za-z_]\w*$/}}let N=g.state.doc.toString(),X=t.getNotebookSources?t.getNotebookSources():[],ue=rb([N,...X]),Y=new Map;for(let E of w)Y.set(E.label,E);for(let E of D)if(!Y.has(E.label))Y.set(E.label,E);for(let E of ue)if(!Y.has(E.label))Y.set(E.label,E);for(let E of eb)if(!Y.has(E.label))Y.set(E.label,E);if(!R&&!g.explicit)return null;return{from:R?R.from:g.pos,options:Array.from(Y.values()),validFor:/^[A-Za-z_]\w*$/}},c=as(async(g,y)=>{let k=g.state.doc.lineAt(y),T=y-k.from,v=k.text,S=T,w=T;while(S>0&&/[A-Za-z0-9_]/.test(v[S-1]))S--;while(w<v.length&&/[A-Za-z0-9_]/.test(v[w]))w++;if(S===w)return null;let M=v.slice(S,w);if(/^\d+$/.test(M))return null;let D="";if(t.onLSPHover)try{let L=await t.onLSPHover(k.number-1,T);if(L)D=String(L).trim()}catch{}if(!D&&t.onHover)try{let L=await t.onHover(g.state.doc.toString(),k.from+w);if(L&&L.found&&L.text)D=String(L.text).replace(tb,"").trim()}catch{}if(!D){let L=g.state.doc.toString(),B=t.getNotebookSources?t.getNotebookSources():[];D=ob(M,[L,...B])}if(!D)return null;return{pos:k.from+S,end:k.from+w,above:!0,create:()=>({dom:ib(D),offset:documentationTooltipOffset,overlap:true})}},{hoverTime:360}),u=oe.fromClass(class{constructor(g){this.view=g,this.timer=null,this.seq=0}update(g){if (!g.view.hasFocus) {
+function hb(e,t={}){let i=new pt,n=new pt,s=new pt,r=new pt,completionKeys=new pt,o=(g)=>g?[Gh(),Yh()]:[],l=(g)=>g?P.lineWrapping:[],a=(g)=>F.tabSize.of(g),h=(g)=>Bt.of(" ".repeat(g)),f=async(g)=>{let y=g.state.doc.lineAt(g.pos),k=y.number-1,T=g.pos-y.from,v=y.text.slice(0,T),S=g.matchBefore(/[\w.]+/);if(!S&&!g.explicit)return null;if(S&&S.from===S.to&&!g.explicit)return null;let w=[];if(t.onLSPComplete)try{let E=await t.onLSPComplete(k,T);if(Array.isArray(E)&&E.length)for(let q of E){if(!q?.label)continue;let j=ab(q.kind),de=q.insertText||q.label;w.push({label:q.label,type:j,detail:q.detail||void 0,apply:insertsCall(j)?Bu(de):de,boost:Eu(q.label)})}}catch{}let M=/^\s*(?:import|from)\s+([A-Za-z0-9_]*)$/.exec(v);if(M){let E=M[1];if(!E&&!g.explicit)return null;let q=new Map;for(let j of w)q.set(j.label,j);for(let j of K0)if(!q.has(j))q.set(j,{label:j,type:"namespace"});if(t.getPackages)for(let j of t.getPackages()){let de=j?j.replace(/-/g,"_"):"";if(de&&!q.has(de))q.set(de,{label:de,type:"namespace"})}return{from:g.pos-E.length,options:Array.from(q.values()),validFor:/^[A-Za-z0-9_]*$/}}let D=[],L=null,B=null;if(t.onComplete)try{let E=await t.onComplete(g.state.doc.toString(),g.pos);if(E&&Array.isArray(E.matches)&&E.matches.length){let q=E.types||{};L=typeof E.start==="number"?E.start:S?S.from:g.pos,B=typeof E.end==="number"?E.end:g.pos;for(let j of E.matches){let de=lb(q[j]);D.push({label:j,type:de,apply:insertsCall(de)?Bu(j):j,boost:Eu(j)})}}}catch{}let R=g.matchBefore(/[A-Za-z_]\w*/);if((R&&R.from>0?g.state.doc.sliceString(R.from-1,R.from):"")==="."||S&&S.text.includes(".")){let E=new Map;for(let q of w)E.set(q.label,q);for(let q of D)if(!E.has(q.label))E.set(q.label,q);if(!E.size)return null;return{from:R?R.from:L??g.pos,to:B??g.pos,options:Array.from(E.values()),validFor:/^[A-Za-z_]\w*$/}}let N=g.state.doc.toString(),X=t.getNotebookSources?t.getNotebookSources():[],ue=rb([N,...X]),Y=new Map;for(let E of w)Y.set(E.label,E);for(let E of D)if(!Y.has(E.label))Y.set(E.label,E);for(let E of ue)if(!Y.has(E.label))Y.set(E.label,E);for(let E of eb)if(!Y.has(E.label))Y.set(E.label,E);if(!R&&!g.explicit)return null;return{from:R?R.from:g.pos,options:Array.from(Y.values()),validFor:/^[A-Za-z_]\w*$/}},c=as(async(g,y)=>{let k=g.state.doc.lineAt(y),T=y-k.from,v=k.text,S=T,w=T;while(S>0&&/[A-Za-z0-9_]/.test(v[S-1]))S--;while(w<v.length&&/[A-Za-z0-9_]/.test(v[w]))w++;if(S===w)return null;let M=v.slice(S,w);if(/^\d+$/.test(M))return null;let D="";if(t.onLSPHover)try{let L=await t.onLSPHover(k.number-1,T);if(L)D=String(L).trim()}catch{}if(!D&&t.onHover)try{let L=await t.onHover(g.state.doc.toString(),k.from+w);if(L&&L.found&&L.text)D=String(L.text).replace(tb,"").trim()}catch{}if(!D){let L=g.state.doc.toString(),B=t.getNotebookSources?t.getNotebookSources():[];D=ob(M,[L,...B])}if(!D)return null;return{pos:k.from+S,end:k.from+w,above:!0,create:()=>({dom:renderHoverTooltip(D),offset:documentationTooltipOffset,overlap:true})}},{hoverTime:360}),u=oe.fromClass(class{constructor(g){this.view=g,this.timer=null,this.seq=0}update(g){if (!g.view.hasFocus) {
       this.cancel();
       if (this.view.state.field(ll)) {
         this.timer = setTimeout(() => {
@@ -275,14 +405,103 @@ function replaceCellSource(view, value) {
     annotations: Em.of("full"),
   });
 }
+function sqlDecorations(state) {
+  const ranges = [];
+  const tokens = /--[^\n]*|\/\*[\s\S]*?\*\/|'(?:''|[^'])*'|"(?:""|[^"])*"|`[^`]*`|\b(?:select|from|where|with|as|distinct|union|all|order|group|having|by|limit|offset|join|inner|outer|cross|left|right|full|on|using|and|or|not|in|between|like|is|null|true|false|asc|desc|case|when|then|else|end|over|partition|qualify|unnest|insert|into|update|delete|set|values|create|replace|drop|alter|add|column|table|view|schema|rename|to|returning|count|sum|avg|min|max)\b/gi;
+  for (const match of state.doc.toString().matchAll(tokens)) {
+    const text = match[0];
+    const cls = /^[-/]/.test(text) ? "comment" : /^[a-z]/i.test(text) ? "keyword" : "literal";
+    ranges.push(V.mark({class: "sql-" + cls}).range(match.index, match.index + text.length));
+  }
+  return V.set(ranges);
+}
+function sqlSignatureHelp(getSignature) {
+  const dismiss = W.define();
+  function at(state) {
+    const range = state.selection.main;
+    return range.empty ? getSignature(state.doc.toString(), range.head) : null;
+  }
+  const signature = re.define({
+    create: at,
+    update(value, transaction) {
+      if (transaction.effects.some(effect => effect.is(dismiss))) return null;
+      return transaction.docChanged || transaction.selection ? at(transaction.state) : value;
+    },
+  });
+  return [
+    signature,
+    Pt.of([{key:"Escape", run(view) {
+      if (!view.state.field(signature)) return false;
+      view.dispatch({effects:dismiss.of(null)});
+      return true;
+    }}]),
+    Ft.compute([signature, is], state => {
+      const value = state.field(signature);
+      return value && !state.facet(is).length ? {
+        pos:value.pos, above:true, create:() => ({dom:renderSignatureTooltip(value)}),
+      } : null;
+    }),
+  ];
+}
 function createTextEditor(parent, options) {
   const extensions = [
     Nf(), Pt.of([...Fc, ...xc, ...jf]), P.lineWrapping,
+    ...(options.sql ? [Gh(), Yh(), Bt.of("    "), P.decorations.compute(["doc"], sqlDecorations)] : []),
+    ...(options.complete ? [
+      Xh({position:"fixed"}),
+      jc({override:[context => options.complete(context, Eo)], activateOnTyping:true,
+        activateOnTypingDelay:140, maxRenderedOptions:60, defaultKeymap:false}),
+      completionKeymap("Tab"), Be.highest(Pt.of([{key:"Enter",run:Gg}])),
+    ] : []),
+    ...(options.sql ? [Pt.of([
+      {key:"Ctrl-Shift-ArrowUp", run:vg},
+      {key:"Ctrl-Shift-ArrowDown", run:Tg},
+      Sc,
+    ])] : []),
+    ...(options.newline ? [Be.high(Pt.of([{key:"Enter", shift:insertSQLNewline, run:insertSQLNewline}]))] : []),
+    ...(options.definition ? [Pt.of([{key:"F12", run:view => options.definition(view, view.state.selection.main.head)}]), P.domEventHandlers({
+      mousedown(event, view) {
+        if (event.button !== 0 || !(C.mac ? event.metaKey : event.ctrlKey)) return false;
+        const pos = view.posAtCoords({x:event.clientX, y:event.clientY});
+        return pos !== null && options.definition(view, pos);
+      },
+    })] : []),
+    ...(options.hover ? [as(async (view, pos, side) => {
+      const result = await options.hover(view.state.doc.toString(), pos, side);
+      if (!result) return null;
+      return {
+        pos: result.from, end: result.to, above: true,
+        create() {
+          const dom = document.createElement("div");
+          dom.className = "cm-hover-tip";
+          const heading = document.createElement("pre");
+          heading.className = "cm-hover-code";
+          heading.textContent = result.title;
+          const body = document.createElement("div");
+          body.className = "cm-hover-doc";
+          for (const line of result.lines) {
+            const row = document.createElement("div");
+            row.textContent = line;
+            body.append(row);
+          }
+          dom.append(heading, body);
+          return {dom, offset:documentationTooltipOffset};
+        },
+      };
+    }, {hoverTime:360})] : []),
+    ...(options.signature ? [sqlSignatureHelp(options.signature)] : []),
     P.contentAttributes.of({"aria-label": options.ariaLabel}),
     P.updateListener.of((update) => {
       if (update.docChanged) options.onChange(update.state.doc.toString());
     }),
   ];
+  function insertSQLNewline(view) {
+    const range = view.state.selection.main;
+    if (!range.empty || view.state.selection.ranges.length !== 1 || view.state.readOnly) return false;
+    const edit = options.newline(view.state.doc.toString(), range.head);
+    view.dispatch({changes:edit, selection:{anchor:edit.from + edit.insert.length}, userEvent:"input", scrollIntoView:true});
+    return true;
+  }
   const view = new P({parent, state: restoreCellState(options.value, extensions, options.snapshot)});
   return {
     view,

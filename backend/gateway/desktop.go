@@ -2,10 +2,13 @@ package gateway
 
 import (
 	"errors"
+	"io"
 	"io/fs"
 	"log"
+	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync/atomic"
 
 	"github.com/egoist/mygo"
@@ -46,6 +49,17 @@ func (w *Desktop) Pick(kind, folder string) (string, error) {
 		opts.Title, opts.Filters = "Open notebook", notebookFilter
 	case "python":
 		opts.Title = "Choose Python interpreter"
+	case "bigquery-credentials":
+		opts.Title = "Choose BigQuery service account key"
+		opts.Filters = []mygo.FileFilter{{Name: "JSON key file", Extensions: []string{"json"}}}
+	case "sqlite":
+		opts.Title = "Open SQLite database"
+		opts.Filters = []mygo.FileFilter{{Name: "SQLite database", Extensions: []string{"sqlite", "sqlite3", "db"}}}
+	case "duckdb":
+		opts.Title = "Open DuckDB database"
+		opts.Filters = []mygo.FileFilter{{Name: "DuckDB database", Extensions: []string{"duckdb", "db"}}}
+	case "ssh-key":
+		opts.Title = "Choose SSH private key"
 	default:
 		return "", errors.New("Unknown file picker")
 	}
@@ -63,6 +77,46 @@ func (w *Desktop) PickSave(folder, name string) (string, error) {
 		Parent: w.window, Title: "Save notebook", DefaultPath: filepath.Join(folder, name),
 		Filters: notebookFilter, CreateDirectories: true,
 	})
+}
+
+func (w *Desktop) PickCreateSQLite(folder string) (string, error) {
+	return mygo.Dialog.Save(mygo.SaveDialogOptions{
+		Parent: w.window, Title: "New SQLite database", DefaultPath: filepath.Join(folder, "database.sqlite"),
+		Filters:           []mygo.FileFilter{{Name: "SQLite database", Extensions: []string{"sqlite", "sqlite3", "db"}}},
+		CreateDirectories: true,
+	})
+}
+
+func (w *Desktop) SaveSQL(folder, name, source string) (string, error) {
+	return w.saveText("Save SQL", filepath.Join(folder, filepath.Base(name)), "sql", source)
+}
+
+func (w *Desktop) ExportQueryCSV(source string) (string, error) {
+	return w.saveText("Export loaded rows", "results.csv", "csv", source)
+}
+
+func (w *Desktop) saveText(title, destination, ext, source string) (string, error) {
+	return SaveStream(w, title, destination, ext, func(out io.Writer) error { _, err := io.WriteString(out, source); return err })
+}
+
+func SaveStream(w *Desktop, title, destination, ext string, write func(io.Writer) error) (string, error) {
+	path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{Parent: w.window, Title: title, DefaultPath: destination, Filters: []mygo.FileFilter{{Name: strings.ToUpper(ext), Extensions: []string{ext}}}, CreateDirectories: true})
+	if err != nil || path == "" {
+		return "", err
+	}
+	if !strings.EqualFold(filepath.Ext(path), "."+ext) {
+		return "", errors.New("choose a ." + ext + " file")
+	}
+	file, err := os.CreateTemp(filepath.Dir(path), ".pyxpl-sql-*.tmp")
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(file.Name())
+	writeErr := write(file)
+	if err := errors.Join(writeErr, file.Sync(), file.Close()); err != nil {
+		return "", err
+	}
+	return path, os.Rename(file.Name(), path)
 }
 
 func Run(app *Desktop, service any, web fs.FS) error {

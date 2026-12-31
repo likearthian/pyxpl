@@ -72,6 +72,11 @@ export function setupCommands(state, features, updates) {
     };
 
     const buildItems = (target) => {
+      const context = target.closest("[data-db-menu]");
+      if (context) return context.dbMenu();
+      const sqlEditor = target.closest(".sql-source");
+      if (sqlEditor) return [...editItemsFor(sqlEditor, sqlEditor._cm), {sep:true},
+        {label: "Run query", shortcut: "Ctrl+Enter", action: () => state.active.run()}];
       const items = [];
       const editable = target.closest('textarea, input[type="text"], input[type="search"]');
       const textEditor = target.closest(".cell-text-editor");
@@ -131,10 +136,14 @@ export function setupCommands(state, features, updates) {
         }
       } else if (projectEl) {
         if (items.length) items.push({sep: true});
+        const row = target.closest("[data-project-row]");
+        const targetFolder = row ? row.dataset.projectFolder : state.project.path;
         items.push(
+          {label: "New folder…", disabled: !targetFolder, action: () => features.workspace.createFolder(targetFolder)},
+          {label: "New notebook", shortcut: "Ctrl+N", action: features.workspace.newNotebook},
+          {sep: true},
           {label: "Refresh project", action: features.workspace.refreshProject},
           {label: "Open workspace folder…", action: () => features.workspace.choose("folder")},
-          {label: "New notebook", shortcut: "Ctrl+N", action: features.workspace.newNotebook},
         );
       } else if (consoleEl) {
         if (items.length) items.push({sep: true});
@@ -161,7 +170,11 @@ export function setupCommands(state, features, updates) {
 
     document.addEventListener("contextmenu", (event) => {
       event.preventDefault();
-      const items = buildItems(event.target);
+      if (event.target.closest("dialog")) return hide();
+      showItems(buildItems(event.target), event.clientX, event.clientY);
+    });
+
+    function showItems(items, clientX, clientY) {
       if (!items.length) return hide();
       menu.replaceChildren();
       for (const item of items) {
@@ -174,8 +187,13 @@ export function setupCommands(state, features, updates) {
         btn.setAttribute("role", "menuitem");
         btn.disabled = !!item.disabled;
         btn.append(element("span", "", item.label));
+        if (item.children) btn.append(element("span", "context-shortcut", "›"));
         if (item.shortcut) btn.append(element("span", "context-shortcut", item.shortcut));
         btn.onclick = () => {
+          if (item.children) {
+            showItems([{label: "‹ Back", action: () => showItems(items, clientX, clientY)}, {sep:true}, ...item.children], clientX, clientY);
+            return;
+          }
           hide();
           item.action?.();
         };
@@ -183,11 +201,11 @@ export function setupCommands(state, features, updates) {
       }
       menu.hidden = false;
       const rect = menu.getBoundingClientRect();
-      const x = Math.min(event.clientX, window.innerWidth - rect.width - 6);
-      const y = Math.min(event.clientY, window.innerHeight - rect.height - 6);
+      const x = Math.min(clientX, window.innerWidth - rect.width - 6);
+      const y = Math.min(clientY, window.innerHeight - rect.height - 6);
       menu.style.left = Math.max(6, x) + "px";
       menu.style.top = Math.max(6, y) + "px";
-    });
+    }
 
     document.addEventListener("pointerdown", (event) => {
       if (!menu.hidden && !menu.contains(event.target)) hide();
@@ -231,6 +249,8 @@ export function setupCommands(state, features, updates) {
         {cat: "Kernel", label: "Restart kernel", disabled: !isBook || busy, action: () => features.kernel.restartKernel(state.active)},
         {cat: "Kernel", label: "Refresh Python environment", disabled: !isBook, action: () => features.kernel.loadEnvironment(state.active)},
         {cat: "View", label: "Toggle Explorer", action: () => togglePanel("project")},
+        {cat: "View", label: "Toggle Database", action: () => toggleInspectorPane("database")},
+        {cat: "View", label: "Toggle Inspector", action: () => toggleInspectorPane("details")},
         {cat: "View", label: "Toggle Python packages", action: () => toggleInspectorPane("packages")},
         {cat: "View", label: "Toggle Jupyter variables", action: () => toggleInspectorPane("variables")},
         {cat: "View", label: "Toggle Python console", action: () => togglePanel("console")},

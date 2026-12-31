@@ -1,4 +1,5 @@
 import {icon} from "./components/dom.js";
+import {setupDatabase} from "./lib/database/database.js";
 import {createEditor} from "./lib/editor/editor.js";
 import {createKernel} from "./lib/kernel/kernel.js";
 import {createAIEdit} from "./lib/notebook/ai-edit.js";
@@ -43,6 +44,7 @@ features.cells.setup();
 features.kernel.setup();
 features.aiEdit.setup();
 setupLayout();
+features.database = setupDatabase(state, features);
 setupSettings(features.editor);
 setupCommands(state, features, setupUpdates(features.workspace));
 render();

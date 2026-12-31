@@ -109,7 +109,6 @@ export function setupSettings(editor) {
   $("reset-layout").onclick = () => {
     const wb = document.querySelector(".workbench");
     for (const prop of ["--explorer-size", "--inspector-size", "--console-size"]) wb.style.removeProperty(prop);
-    $("inspector").style.removeProperty("--packages-size");
     try { localStorage.removeItem("pyxpl:panel-sizes"); } catch {}
     report("Panel sizes reset.");
   };

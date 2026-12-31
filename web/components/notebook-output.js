@@ -1,4 +1,5 @@
 import {$, element} from "./dom.js";
+import {inspectSelection} from "./inspector.js";
 import {ansi, escapeHTML, sourceText} from "../lib/text.js";
 
 function parseOutputStructure(value) {
@@ -179,10 +180,16 @@ function renderOutputTable(html, plain, schema, previewRows = null) {
         const heading = columnName?.trim() || "Cell value";
         const button = element("button", "output-value", text);
         button.type = "button";
-        button.title = "Inspect value";
+        button.title = "Click to inspect row · Double-click for full value";
         button.setAttribute("aria-label", "Inspect value in " + heading + ", preview row " + (index - headCount + 1));
         const columnSchema = columnName !== null && schema && Object.hasOwn(schema, columnName) ? schema[columnName] : null;
-        button.onclick = () => inspectOutputValue(heading, value, columnSchema);
+        button.ondblclick = () => inspectOutputValue(heading, value, columnSchema);
+        button.onclick = event => {
+          if (!event.detail || !button.closest(".editor-scroll")) {
+            event.stopPropagation();
+            inspectOutputValue(heading, value, columnSchema);
+          }
+        };
         item.append(button);
       } else {
         item.textContent = text;
@@ -193,6 +200,19 @@ function renderOutputTable(html, plain, schema, previewRows = null) {
       target.append(item);
     });
   });
+  const labels = headerCells.map(cell => cell.textContent.trim());
+  const types = typeCells && Array.from(typeCells, cell => cell.textContent.trim());
+  body.onclick = event => {
+    const cell = event.target.closest("td, th");
+    const row = cell?.parentElement;
+    if (!row || row.classList.contains("output-omission") || !scroll.closest(".editor-scroll")) return;
+    const index = row.sectionRowIndex;
+    const fields = Array.from(row.cells, (item, i) => [
+      (headCount && labels[i]) || (indexed && !i ? "Index" : "Column " + (i + 1)),
+      previewRows?.[index]?.[i] ?? item.textContent, types?.[i],
+    ]);
+    inspectSelection("Preview row " + (index + 1), fields, cell.cellIndex);
+  };
   scroll.append(table);
   panel.append(summary, scroll);
   return panel;
