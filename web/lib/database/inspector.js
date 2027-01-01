@@ -28,11 +28,18 @@ function heading(name, kind, context, symbol) {
   return row;
 }
 
-export function catalogSelection(row, name, kind, context, symbol) {
+export function catalogSelection(row, name, kind, context, symbol, connectionStatus) {
   row.addEventListener("click", event => {
     if (event.defaultPrevented || event.target.closest("button, input, .db-choices")) return;
     const view = element("div");
-    view.append(heading(name, kind, context, symbol), inspectorFields([["Name", name], ["Kind", kind], ["Source", context]]));
+    const properties = [["Name", name], ["Kind", kind], ["Source", context]];
+    if (connectionStatus) properties.push(["Status", connectionStatus.label()]);
+    const fields = inspectorFields(properties);
+    if (connectionStatus) {
+      fields.lastElementChild.dataset.connectionStatusFor = connectionStatus.id;
+      fields.lastElementChild.setAttribute("aria-live", "polite");
+    }
+    view.append(heading(name, kind, context, symbol), fields);
     showInspector(view);
   });
 }

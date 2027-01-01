@@ -66,7 +66,7 @@ function saveOwners(owners) {
   } catch {}
 }
 
-export function setupSQL(state, features, profiles, connection, disconnected, metadata, revealTable, afterWrite) {
+export function setupSQL(state, features, profiles, connection, disconnected, metadata, revealTable, afterWrite, credentialsReady, beginConnectionCheck, checkDatabaseAccess) {
   let sequence = 0;
   const owners = loadOwners();
   const ws = features.workspace;
@@ -355,6 +355,7 @@ export function setupSQL(state, features, profiles, connection, disconnected, me
     tab.sync();
 
     async function execute(mode, savedSQL, agent) {
+      await credentialsReady;
       if (tab.busy) return;
       const p = current();
       const text = tab.cm.getValue();
@@ -389,13 +390,21 @@ export function setupSQL(state, features, profiles, connection, disconnected, me
       const elapsed = () => ((performance.now() - started) / 1000).toFixed(2) + " s";
       timer.textContent = "Running…";
       const interval = setInterval(() => { timer.textContent = elapsed(); }, 250);
+      const finishConnectionCheck = beginConnectionCheck(p);
+      const billingProject = billing.value.trim();
       try {
         if (mode === "export") {
-          const path = await call("ExecuteQueryFile", tab.id, target, billing.value.trim(), sql, format);
-          if (path) results.message("Exported query to " + path);
+          const path = await call("ExecuteQueryFile", tab.id, target, billingProject, sql, format);
+          if (path) {
+            finishConnectionCheck(true);
+            results.message("Exported query to " + path);
+          } else {
+            finishConnectionCheck(null);
+          }
           return;
         }
-        const result = await call("RunSQL", tab.id, target, billing.value.trim(), sql, mode);
+        const result = await call("RunSQL", tab.id, target, billingProject, sql, mode);
+        finishConnectionCheck(true);
         if (mode === "write") await afterWrite(p);
         const info = [result.message];
         if (result.columns?.length) info.push(result.total.toLocaleString() + " rows");
@@ -408,6 +417,10 @@ export function setupSQL(state, features, profiles, connection, disconnected, me
           sample: agent.shareResults && result.columns?.length ? results.aiSample() : undefined,
         };
       } catch (error) {
+        checkDatabaseAccess(target, billingProject).then(
+          () => finishConnectionCheck(true),
+          () => finishConnectionCheck(false),
+        );
         const message = error.message || String(error);
         results.message(sqlErrorMessage(message,text,editorStart,addedPrefix),true);
         lastError = {key, version, sql, error: message,

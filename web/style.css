@@ -243,6 +243,19 @@ details:not([open]) > .db-row .tree-arrow { transform: rotate(-90deg); }
 .db-name, .db-label small { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .db-label small { font-size: 10.5px; color: var(--muted); font-weight: 400; margin-top: 2px; }
 .db-connection { font-weight: 620; min-height: 33px; }
+.db-connection-status { flex: none; width: 7px; height: 7px; border-radius: 50%; }
+.db-connection-status[data-status="checking"] {
+  box-sizing: border-box;
+  border: 1px solid var(--accent);
+  border-right-color: transparent;
+  animation: db-connection-spin .75s linear infinite;
+}
+.db-connection-status[data-status="connected"] { background: var(--green); }
+.db-connection-status[data-status="failed"] { background: var(--danger); }
+@keyframes db-connection-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .db-connection-status[data-status="checking"] { animation: none; }
+}
 details[open] > .db-connection { background: var(--surface); }
 .db-row:has(.catalog-count) .db-label, .db-project .db-label { flex: 0 1 auto; }
 .db-choices { display: inline-flex; }

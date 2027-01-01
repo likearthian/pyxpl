@@ -22,6 +22,7 @@ const fields = ["name", "path", ...Object.keys(presets.postgres), ...Object.keys
 const profileFields = ["id", "preset", "projects", "hiddenProjects", "hiddenDatasets", "saveMode", "tunnel", ...fields];
 const presetNames = {postgres: "PostgreSQL", mysql: "MySQL", sqlite: "SQLite", duckdb: "DuckDB", adobe: "Adobe Query Service", bigquery: "BigQuery"};
 const presetIcons = {postgres: "postgres", mysql: "mysql", sqlite: "sqlite", duckdb: "duckdb", adobe: "adobe", bigquery: "bigquery"};
+const connectionStatusLabels = {checking: "Connecting…", connected: "Connected", failed: "Connection failed"};
 const isFilePreset = preset => preset === "sqlite" || preset === "duckdb";
 const isServerPreset = preset => preset === "postgres" || preset === "mysql" || preset === "adobe";
 const fileLabel = path => (path || "").split(/[\\/]/).filter(Boolean).at(-1) || path;
@@ -41,8 +42,60 @@ export function setupDatabase(state, features) {
   const sshSecrets = new Map();
   const profiles = loadProfiles();
   const disconnected = new Set();
+  const connectionChecks = new Map();
+  const expandConnections = new WeakMap();
+  const credentialsReady = call("LoadDatabaseCredentials").then((saved) => {
+    for (const [id, cred] of Object.entries(saved ?? {})) {
+      if (cred.password) passwords.set(id, cred.password);
+      if (cred.sshPassword || cred.sshPassphrase) {
+        sshSecrets.set(id, {sshPassword: cred.sshPassword || "", sshPassphrase: cred.sshPassphrase || ""});
+      }
+    }
+  }).catch(() => {});
   const metadata = createCatalog(connection);
-  const sql = setupSQL(state, features, profiles, connection, disconnected, metadata, revealTable, afterWrite);
+  const sql = setupSQL(state, features, profiles, connection, disconnected, metadata, revealTable, afterWrite, credentialsReady, beginConnectionCheck, checkDatabaseAccess);
+
+  function checkDatabaseAccess(target, billingProject) {
+    return target.preset === "bigquery"
+      ? call("ConnectBigQuery", target, billingProject || "")
+      : call("TestDatabaseConnection", target);
+  }
+
+  function showConnectionStatus(indicator, check) {
+    const status = check?.status ?? "";
+    indicator.hidden = !status;
+    indicator.dataset.status = status;
+    indicator.title = connectionStatusLabels[status] ?? "";
+    indicator.setAttribute("aria-label", indicator.title);
+  }
+
+  function connectionStatusLabel(id) {
+    return connectionStatusLabels[connectionChecks.get(id)?.status] ??
+      (disconnected.has(id) ? "Disconnected" : "Not checked");
+  }
+
+  function updateConnectionStatus(id) {
+    const row = [...$("database-list").children].find(node => node.dataset.profileId === id);
+    const indicator = row?.querySelector(".db-connection-status");
+    if (indicator) showConnectionStatus(indicator, connectionChecks.get(id));
+    const inspectedStatus = $("selection-details").querySelector("[data-connection-status-for]");
+    if (inspectedStatus?.dataset.connectionStatusFor === id) {
+      inspectedStatus.textContent = connectionStatusLabel(id);
+    }
+  }
+
+  function beginConnectionCheck(profile) {
+    const check = {status: "checking"};
+    connectionChecks.set(profile.id, check);
+    updateConnectionStatus(profile.id);
+    return connected => {
+      if (connectionChecks.get(profile.id) !== check) return false;
+      if (connected == null) check.status = "";
+      else check.status = connected && !disconnected.has(profile.id) ? "connected" : "failed";
+      updateConnectionStatus(profile.id);
+      return check.status === "connected";
+    };
+  }
   const consoleAction = profile => ({label: "New SQL console", action: () => sql.openSQL(profile)});
   const clearFilter = setupTreeFilter();
   const dialog = $("database-connection");
@@ -424,6 +477,8 @@ export function setupDatabase(state, features) {
   async function saveProfile(profile) {
     storeProfile(profile);
     disconnected.delete(profile.id);
+    connectionChecks.delete(profile.id);
+    updateConnectionStatus(profile.id);
     metadata.clear(profile.id); discovered.delete(profile.id);
     if (profile.preset === "bigquery" || isFilePreset(profile.preset)) {
       passwords.delete(profile.id);
@@ -762,8 +817,13 @@ export function setupDatabase(state, features) {
     const saveMode = loginForm.elements.saveMode.value || "session";
     loginStatus.textContent = "";
     const target = {...connection(p), user, password};
+    const finish = beginConnectionCheck(p);
     try {
-      await call("TestDatabaseConnection", target);
+      await checkDatabaseAccess(target).catch(error => {
+        finish(false);
+        throw error;
+      });
+      finish(null);
       p.user = user;
       p.saveMode = saveMode;
       storeProfile(p);
@@ -777,6 +837,9 @@ export function setupDatabase(state, features) {
         saveMode,
       });
       disconnected.delete(p.id);
+      metadata.clear(p.id);
+      connectionChecks.delete(p.id);
+      updateConnectionStatus(p.id);
       loginDialog.close();
       render(p.id);
     } catch (error) {
@@ -799,28 +862,72 @@ export function setupDatabase(state, features) {
     const iconName = presetIcons[profile.preset] || "database";
     const summary = treeRow("connection", title, iconName, title === provider || profile.preset === "bigquery" ? "" : provider);
     summary.classList.add("db-preset-" + profile.preset);
-    catalogSelection(summary, title, "Connection", provider, iconName);
+    catalogSelection(summary, title, "Connection", provider, iconName, {
+      id: profile.id,
+      label: () => connectionStatusLabel(profile.id),
+    });
     if (profile.preset === "bigquery") summary.title = title + " · BigQuery";
     const catalog = element("div", "database-catalog");
     details.append(summary, catalog);
     node.append(details);
     const offline = disconnected.has(profile.id);
+    const status = element("span", "db-connection-status");
+    status.setAttribute("role", "img");
+    showConnectionStatus(status, connectionChecks.get(profile.id));
+    summary.append(status);
+    async function checkConnection() {
+      const finish = beginConnectionCheck(profile);
+      try {
+        await credentialsReady;
+        await checkDatabaseAccess(connection(profile), profile.billingProject);
+        return finish(true);
+      } catch (error) {
+        finish(false);
+        if (summary.isConnected) handle(error);
+        return false;
+      }
+    }
+    let expanding;
+    async function expand(refresh = false) {
+      if (expanding) return expanding;
+      expanding = (async () => {
+        if (!summary.isConnected) return false;
+        if (refresh || connectionChecks.get(profile.id)?.status !== "connected") {
+          if (!await checkConnection() || !summary.isConnected) return false;
+        }
+        details.open = true;
+        return true;
+      })();
+      try {
+        return await expanding;
+      } finally {
+        expanding = null;
+      }
+    }
     async function reconnect() {
+      await credentialsReady;
+      if (!summary.isConnected) return;
       if (isServerPreset(profile.preset) && !passwords.has(profile.id)) {
         openLogin(profile);
         return;
       }
+      const finish = beginConnectionCheck(profile);
       try {
-        if (profile.preset === "bigquery") await connectBigQuery({...profile});
-        else await call("TestDatabaseConnection", connection(profile));
+        await checkDatabaseAccess(connection(profile), profile.billingProject);
         disconnected.delete(profile.id);
+        finish(true);
         render(profile.id);
-      } catch (error) { handle(error); }
+      } catch (error) {
+        finish(false);
+        handle(error);
+      }
     }
     menuFor(summary, () => [
       !offline && consoleAction(profile),
       !offline && profile.preset === "bigquery" && {label: "Choose projects…", action: () => summary.querySelector(".catalog-count").click()},
-      !offline && profile.preset === "bigquery" && {label: "Add project…", action: actions.addProject},
+      !offline && profile.preset === "bigquery" && {label: "Add project…", action: async () => {
+        if (details.open || await expand()) actions.addProject();
+      }},
       {label: "Add connection…", action: () => connectForm(null)},
       {label: "Modify connection…", action: () => connectForm(profile)},
       {label: "Delete connection", danger: true, action: async () => {
@@ -833,16 +940,25 @@ export function setupDatabase(state, features) {
         call("DeleteDatabaseCredential", profile.id).catch(() => {});
         metadata.clear(profile.id); discovered.delete(profile.id);
         disconnected.delete(profile.id);
+        connectionChecks.delete(profile.id);
+        updateConnectionStatus(profile.id);
         render();
       }},
       {sep: true},
       offline ? {label: "Connect", action: reconnect} : {label: "Disconnect", action: () => {
         disconnected.add(profile.id);
+        connectionChecks.delete(profile.id);
+        updateConnectionStatus(profile.id);
         metadata.clear(profile.id, false);
         render();
       }},
       !offline && {label: "Reconnect", action: reconnect},
-      !offline && {label: "Refresh", action: () => { details.open = true; metadata.clear(profile.id); discovered.delete(profile.id); refreshCatalog(); }},
+      !offline && {label: "Refresh", action: async () => {
+        if (!await expand(true)) return;
+        metadata.clear(profile.id);
+        discovered.delete(profile.id);
+        refreshCatalog();
+      }},
     ]);
     if (offline) {
       summary.classList.add("db-offline");
@@ -887,8 +1003,21 @@ export function setupDatabase(state, features) {
         loading = false;
       }
     }
-    details.ontoggle = () => { if (details.open && !loaded) refreshCatalog(); };
-    details.open = open;
+    expandConnections.set(details, expand);
+    summary.addEventListener("click", event => {
+      if (event.defaultPrevented || details.open || event.target.closest("button, input, .db-choices")) return;
+      event.preventDefault();
+      expand();
+    });
+    details.ontoggle = () => {
+      if (!details.open || !summary.isConnected) return;
+      if (connectionChecks.get(profile.id)?.status !== "connected") {
+        details.open = false;
+        return;
+      }
+      if (!loaded) refreshCatalog();
+    };
+    if (open) queueMicrotask(expand);
     if (profile.preset === "bigquery") refreshCatalog();
     return node;
   }
@@ -909,7 +1038,7 @@ export function setupDatabase(state, features) {
     node.replaceWith(profileNode(profile, node.querySelector("details").open));
   }
 
-  function revealTable(profile, path, isCurrent) {
+  async function revealTable(profile, path, isCurrent) {
     if (!isCurrent()) return;
     if (profile.preset === "bigquery" &&
       (profile.hiddenProjects?.includes(path[0]) || profile.hiddenDatasets?.[path[0]]?.includes(path[1]))) return;
@@ -918,8 +1047,8 @@ export function setupDatabase(state, features) {
     const list = $("database-list");
     const profileNode = [...list.children].find(node => node.dataset.profileId === profile.id);
     const root = profileNode?.querySelector("details");
-    if (!root) return;
-    root.open = true;
+    const expand = expandConnections.get(root);
+    if (!expand || (!root.open && !await expand()) || !isCurrent()) return;
     const paths = path.map((_, i) => JSON.stringify(path.slice(0, i+1)));
     const observer = new MutationObserver(reveal);
     const timeout = setTimeout(stop, 15000);
@@ -946,14 +1075,5 @@ export function setupDatabase(state, features) {
   }
 
   render();
-  call("LoadDatabaseCredentials").then((saved) => {
-    if (!saved) return;
-    for (const [id, cred] of Object.entries(saved)) {
-      if (cred.password) passwords.set(id, cred.password);
-      if (cred.sshPassword || cred.sshPassphrase) {
-        sshSecrets.set(id, {sshPassword: cred.sshPassword || "", sshPassphrase: cred.sshPassphrase || ""});
-      }
-    }
-  }).catch(() => {});
   return sql;
 }
