@@ -113,7 +113,7 @@ func TestWSLNotebook(t *testing.T) {
 	if err := json.Unmarshal(env, &inspected); err != nil || !inspected.Jupyter || inspected.Python != interpreter {
 		t.Fatalf("unexpected WSL interpreter: %+v, %v", inspected, err)
 	}
-	result, err := runtime.Execute("wsl-test", inspected.Python, opened.Folder, "import os, sys\nprint(os.getcwd())\nprint(sys.executable)", false)
+	result, err := runtime.Execute("wsl-test", inspected.Python, opened.Folder, "import os, sys\nprint(os.getcwd())\nprint(sys.executable)", false, opened.Folder)
 	var execution struct {
 		Status  string
 		Outputs json.RawMessage

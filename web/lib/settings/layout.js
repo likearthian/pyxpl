@@ -1,75 +1,212 @@
-import {$, icon} from "../../components/dom.js";
-import {handle} from "../workbench/notifications.js";
+import {$, element, icon} from "../../components/dom.js";
+import {handle, report} from "../workbench/notifications.js";
 
 export function togglePanel(panel, setting) {
-  const section = $(panel);
-  const visible = setting ?? section.hidden;
-  section.hidden = !visible;
-  document.querySelector(".workbench").classList.toggle("no-" + panel, !visible);
-  const button = $("toggle-" + panel);
+  if (panel === "project") return toggleInspectorPane(panel, setting);
+  setConsoleVisible(setting ?? $("console").hidden);
+  savePaneLayout();
+}
+
+function setConsoleVisible(visible) {
+  $("console").hidden = !visible;
+  document.querySelector(".workbench").classList.toggle("no-console", !visible);
+  const button = $("toggle-console");
   button.classList.toggle("active", visible);
   button.setAttribute("aria-pressed", visible);
 }
 
-const panes = ["database", "details", "packages", "variables"];
-const visiblePanes = () => panes.filter(name => !$(name + "-pane").hidden);
-const stackKey = () => "pyxpl:stack:" + visiblePanes().join(",");
+const paneDefaults = {
+  project: {side: "left", open: true},
+  database: {side: "right", open: false},
+  details: {side: "right", open: true},
+  packages: {side: "right", open: true},
+  variables: {side: "right", open: true},
+};
+const panes = Object.keys(paneDefaults);
+const sides = ["left", "right"];
+const paneOrder = {left: [], right: []};
+const collapsedSides = new Set();
+const paneLayoutKey = "pyxpl:pane-layout";
+const legacyPaneSidesKey = "pyxpl:pane-sides";
+const paneElement = name => $(name === "project" ? name : name + "-pane");
+const paneSide = name => paneOrder.left.includes(name) ? "left" : "right";
+const visiblePanes = side => paneOrder[side].filter(name => !paneElement(name).hidden);
+const stackKey = open => "pyxpl:stack:" + panes.filter(name => open.includes(name)).join(",");
+const otherSide = side => side === "left" ? "right" : "left";
+
+function savePaneLayout() {
+  const openPanes = Object.fromEntries(panes.map(name => [name, !paneElement(name).hidden]));
+  try {
+    localStorage.setItem(paneLayoutKey, JSON.stringify({
+      ...paneOrder,
+      openPanes,
+      collapsedSides: [...collapsedSides],
+      consoleVisible: !$("console").hidden,
+    }));
+  } catch {}
+}
+
+function restorePaneLayout() {
+  let saved, previousSides;
+  try {
+    saved = JSON.parse(localStorage.getItem(paneLayoutKey));
+    previousSides = JSON.parse(localStorage.getItem(legacyPaneSidesKey));
+  } catch {}
+  applyPaneLayout(saved, previousSides);
+}
+
+function applyPaneLayout(saved, previousSides) {
+  const remaining = new Set(panes);
+  for (const side of sides) {
+    paneOrder[side] = Array.isArray(saved?.[side]) ? saved[side].filter(name => remaining.delete(name)) : [];
+  }
+  for (const name of remaining) {
+    const previousSide = previousSides?.[name];
+    const side = sides.includes(previousSide) ? previousSide : paneDefaults[name].side;
+    paneOrder[side].push(name);
+  }
+  for (const name of panes) {
+    const visible = saved?.openPanes?.[name];
+    paneElement(name).hidden = !(typeof visible === "boolean" ? visible : paneDefaults[name].open);
+  }
+  collapsedSides.clear();
+  if (Array.isArray(saved?.collapsedSides)) {
+    for (const side of sides) {
+      if (saved.collapsedSides.includes(side)) collapsedSides.add(side);
+    }
+  }
+  setConsoleVisible(saved?.consoleVisible !== false);
+}
+
+function toggleSidePanel(side) {
+  const stack = $("side-" + side);
+  if (!stack.hidden) {
+    if (stack.contains(document.activeElement)) $("toggle-" + side + "-panel").focus();
+    collapsedSides.add(side);
+  } else {
+    collapsedSides.delete(side);
+    if (!visiblePanes(side).length) {
+      const assigned = paneOrder[side];
+      const preferred = side === "left" ? "project" : "details";
+      const pane = assigned.includes(preferred) ? preferred : assigned[0];
+      if (pane) paneElement(pane).hidden = false;
+    }
+  }
+  syncSide(side);
+  savePaneLayout();
+}
+
+function placePane(name, side, before) {
+  const pane = paneElement(name);
+  const stack = $("side-" + side);
+  const rail = $("activity-" + side);
+  stack.insertBefore(pane, before ? paneElement(before) : null);
+  pane.after($("resize-" + name));
+  rail.insertBefore($("toggle-" + name), before ? $("toggle-" + before) : rail.querySelector(".spacer"));
+}
+
+function movePane(name, side, before = null) {
+  const from = paneSide(name);
+  const source = paneOrder[from];
+  const index = source.indexOf(name);
+  if (from === side && before === (source[index + 1] ?? null)) return;
+  source.splice(index, 1);
+  const destination = paneOrder[side];
+  destination.splice(before ? destination.indexOf(before) : destination.length, 0, name);
+  placePane(name, side, before);
+  if (!paneElement(name).hidden) collapsedSides.delete(side);
+  syncSide(side);
+  if (from !== side) syncSide(from);
+  savePaneLayout();
+}
+
+export function paneMoveAction(name) {
+  const side = otherSide(paneSide(name));
+  return {
+    label: "Move to " + side + " side",
+    action: () => {
+      movePane(name, side);
+      $("toggle-" + name).focus();
+    },
+  };
+}
 
 export function toggleInspectorPane(pane, setting) {
-  const section = $(pane + "-pane");
-  const visible = setting ?? section.hidden;
-  if (visible === !section.hidden) return;
+  const section = paneElement(pane);
+  const side = paneSide(pane);
+  const collapsed = collapsedSides.has(side);
+  const visible = setting ?? (section.hidden || collapsed);
+  if (visible === !section.hidden && !(visible && collapsed)) return;
+  if (visible) collapsedSides.delete(side);
   section.hidden = !visible;
-  syncInspector();
+  syncSide(side);
+  savePaneLayout();
 }
 
-function syncInspector() {
-  const open = visiblePanes();
+function syncSide(side) {
+  const assigned = paneOrder[side];
+  const open = visiblePanes(side);
+  const collapsed = collapsedSides.has(side);
   let sizes;
-  try { sizes = JSON.parse(localStorage.getItem(stackKey())); } catch {}
-  for (const name of panes) {
+  try { sizes = JSON.parse(localStorage.getItem(stackKey(open))); } catch {}
+  for (const name of assigned) {
     const visible = open.includes(name);
     const button = $("toggle-" + name);
-    button.classList.toggle("active", visible);
-    button.setAttribute("aria-pressed", visible);
+    button.classList.toggle("active", visible && !collapsed);
+    button.setAttribute("aria-pressed", visible && !collapsed);
     const size = sizes?.[name];
-    $(name + "-pane").style.flexGrow = Number.isFinite(size) && size > 0 ? size : 1;
-    const divider = $("resize-" + name);
-    if (divider) divider.hidden = !visible || name === open.at(-1);
+    paneElement(name).style.flexGrow = Number.isFinite(size) && size > 0 ? size : 1;
+    $("resize-" + name).hidden = !visible || name === open.at(-1);
   }
-  $("inspector").hidden = !open.length;
-  document.querySelector(".workbench").classList.toggle("no-inspector", !open.length);
+  const hidden = collapsed || !open.length;
+  $("side-" + side).hidden = hidden;
+  $("resize-" + side).hidden = hidden;
+  const button = $("toggle-" + side + "-panel");
+  button.disabled = !assigned.length;
+  button.setAttribute("aria-pressed", !hidden);
 }
 
-function setupStack() {
+function arrangeSidePanels() {
+  for (const side of sides) {
+    for (const name of paneOrder[side]) placePane(name, side);
+    syncSide(side);
+  }
+}
+
+function setupSidePanels() {
+  restorePaneLayout();
   for (const name of panes) {
-    $("toggle-" + name).onclick = () => toggleInspectorPane(name);
+    const toggle = $("toggle-" + name);
+    toggle.dataset.dockPane = name;
+    toggle.setAttribute("aria-controls", paneElement(name).id);
+    toggle.setAttribute("aria-haspopup", "menu");
+    toggle.onclick = () => toggleInspectorPane(name);
     $("hide-" + name).onclick = () => {
       toggleInspectorPane(name, false);
-      $("toggle-" + name).focus();
+      toggle.focus();
     };
-    if (name === panes.at(-1)) continue;
     const divider = document.createElement("div");
     divider.id = "resize-" + name;
     divider.className = "splitter horizontal";
     divider.setAttribute("role", "separator");
     divider.setAttribute("aria-label", "Resize " + $(name + "-heading").textContent);
     divider.title = "Drag to resize, double-click to balance panels";
-    $(name + "-pane").after(divider);
+    paneElement(name).after(divider);
     divider.ondblclick = () => {
-      try { localStorage.removeItem(stackKey()); } catch {}
-      syncInspector();
+      const side = paneSide(name);
+      try { localStorage.removeItem(stackKey(visiblePanes(side))); } catch {}
+      syncSide(side);
     };
     divider.onpointerdown = event => {
       if (event.button !== 0) return;
       event.preventDefault();
-      const open = visiblePanes();
+      const open = visiblePanes(paneSide(name));
       const next = open[open.indexOf(name) + 1];
-      const sizes = Object.fromEntries(open.map(key => [key, $(key + "-pane").getBoundingClientRect().height]));
+      const sizes = Object.fromEntries(open.map(key => [key, paneElement(key).getBoundingClientRect().height]));
       const top = sizes[name], bottom = sizes[next];
-      const min = parseFloat(getComputedStyle($(name + "-pane")).minHeight);
+      const min = parseFloat(getComputedStyle(paneElement(name)).minHeight);
       const apply = () => {
-        for (const key of open) $(key + "-pane").style.flexGrow = sizes[key];
+        for (const key of open) paneElement(key).style.flexGrow = sizes[key];
       };
       divider.setPointerCapture(event.pointerId);
       divider.classList.add("dragging");
@@ -87,16 +224,106 @@ function setupStack() {
         divider.onpointermove = divider.onlostpointercapture = null;
         divider.classList.remove("dragging");
         document.body.classList.remove("resizing", "resizing-horizontal");
-        try { localStorage.setItem(stackKey(), JSON.stringify(sizes)); } catch {}
+        try { localStorage.setItem(stackKey(open), JSON.stringify(sizes)); } catch {}
       };
     };
   }
-  syncInspector();
+  for (const side of sides) {
+    $("toggle-" + side + "-panel").onclick = () => toggleSidePanel(side);
+  }
+  arrangeSidePanels();
+  setupPaneDragging();
+}
+
+function setupPaneDragging() {
+  const workbench = document.querySelector(".workbench");
+  const marker = element("div", "pane-drop-marker");
+  marker.hidden = true;
+  workbench.append(marker);
+  let dragged = null;
+  let highlightedRail = null;
+
+  function clearPreview() {
+    marker.hidden = true;
+    highlightedRail?.classList.remove("pane-drop-target");
+    highlightedRail = null;
+  }
+
+  function finishDrag() {
+    clearPreview();
+    dragged = null;
+    workbench.classList.remove("docking-pane");
+  }
+
+  function dropPosition(event) {
+    const side = event.target.closest("[data-panel-side]")?.dataset.panelSide;
+    if (!dragged || !side) return null;
+    const stack = $("side-" + side);
+    const candidates = stack.hidden ? [] : visiblePanes(side).filter(name => name !== dragged);
+    const before = candidates.find(name => {
+      const rect = paneElement(name).getBoundingClientRect();
+      return event.clientY < rect.top + rect.height / 2;
+    });
+    return {side, before, stack, last: candidates.at(-1)};
+  }
+
+  for (const side of sides) {
+    for (const prefix of ["side-", "activity-", "resize-"]) {
+      $(prefix + side).dataset.panelSide = side;
+    }
+  }
+  for (const name of panes) {
+    const header = paneElement(name).querySelector(".pane-title");
+    header.draggable = true;
+    header.title = "Drag to reorder or move to the other side";
+    header.addEventListener("pointerdown", event => {
+      header.draggable = !event.target.closest("button");
+    });
+    header.addEventListener("dragstart", event => {
+      if (event.target !== header) return;
+      event.dataTransfer.setData("application/x-pyxpl-pane", name);
+      event.dataTransfer.effectAllowed = "move";
+      dragged = name;
+      workbench.classList.add("docking-pane");
+    });
+    header.addEventListener("dragend", finishDrag);
+  }
+
+  workbench.addEventListener("dragover", event => {
+    const position = dropPosition(event);
+    clearPreview();
+    if (!position) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    const {side, before, stack, last} = position;
+    if (stack.hidden) {
+      highlightedRail = $("activity-" + side);
+      highlightedRail.classList.add("pane-drop-target");
+      return;
+    }
+    const rect = stack.getBoundingClientRect();
+    const y = before ? paneElement(before).getBoundingClientRect().top
+      : last ? paneElement(last).getBoundingClientRect().bottom : rect.top;
+    marker.style.left = rect.left + "px";
+    marker.style.width = stack.clientWidth + "px";
+    marker.style.top = Math.max(rect.top, Math.min(y, rect.bottom - 3)) + "px";
+    marker.hidden = false;
+  });
+  workbench.addEventListener("dragleave", event => {
+    if (!workbench.contains(event.relatedTarget)) clearPreview();
+  });
+  workbench.addEventListener("drop", event => {
+    const position = dropPosition(event);
+    if (!position) return;
+    event.preventDefault();
+    const name = dragged;
+    finishDrag();
+    movePane(name, position.side, position.before);
+  });
 }
 
 function setupResizers() {
   const workbench = document.querySelector(".workbench");
-  const inspector = $("inspector");
   const storageKey = "pyxpl:panel-sizes";
   let saved = {};
   try {
@@ -107,70 +334,47 @@ function setupResizers() {
   const persist = () => {
     try { localStorage.setItem(storageKey, JSON.stringify(saved)); } catch {}
   };
-  $("reset-layout").addEventListener("click", () => {
-    saved = {};
-    try {
-      for (const key of Object.keys(localStorage)) {
-        if (key.startsWith("pyxpl:stack:")) localStorage.removeItem(key);
-      }
-    } catch {}
-    syncInspector();
-  });
   const clamp = (value, min, max) => Math.round(Math.max(min, Math.min(max, value)));
 
   const handles = [
-    {
-      id: "resize-project",
-      key: "project",
-      target: workbench,
-      prop: "--explorer-size",
-      axis: "vertical",
-      startSize: () => $("project").getBoundingClientRect().width,
-      delta: (dx) => dx,
-      bounds: () => {
-        const wb = workbench.getBoundingClientRect().width;
-        const insp = inspector.hidden ? 0 : inspector.getBoundingClientRect().width;
-        return [140, Math.max(140, wb - insp - 280)];
-      },
+    {side: "left", key: "project", prop: "--explorer-size", min: 140, direction: 1},
+    {side: "right", key: "inspector", prop: "--inspector-size", min: 160, direction: -1},
+  ].map(({side, key, prop, min, direction}) => ({
+    id: "resize-" + side,
+    key,
+    prop,
+    stack: $("side-" + side),
+    axis: "vertical",
+    startSize: () => $("side-" + side).getBoundingClientRect().width,
+    delta: dx => direction * dx,
+    bounds: () => {
+      const width = workbench.getBoundingClientRect().width;
+      const opposite = $("side-" + otherSide(side)).getBoundingClientRect().width;
+      return [min, Math.max(min, width - opposite - 280)];
     },
-    {
-      id: "resize-inspector",
-      key: "inspector",
-      target: workbench,
-      prop: "--inspector-size",
-      axis: "vertical",
-      startSize: () => inspector.getBoundingClientRect().width,
-      delta: (dx) => -dx,
-      bounds: () => {
-        const wb = workbench.getBoundingClientRect().width;
-        const proj = $("project").hidden ? 0 : $("project").getBoundingClientRect().width;
-        return [160, Math.max(160, wb - proj - 280)];
-      },
+  }));
+  handles.push({
+    id: "resize-console",
+    key: "console",
+    prop: "--console-size",
+    axis: "horizontal",
+    startSize: () => $("console").getBoundingClientRect().height,
+    delta: (_dx, dy) => -dy,
+    bounds: () => {
+      const height = workbench.getBoundingClientRect().height;
+      return [90, Math.max(90, height - 160)];
     },
-    {
-      id: "resize-console",
-      key: "console",
-      target: workbench,
-      prop: "--console-size",
-      axis: "horizontal",
-      startSize: () => $("console").getBoundingClientRect().height,
-      delta: (_dx, dy) => -dy,
-      bounds: () => {
-        const wb = workbench.getBoundingClientRect().height;
-        return [90, Math.max(90, wb - 160)];
-      },
-    },
-  ];
+  });
 
   for (const h of handles) {
     if (typeof saved[h.key] === "number" && Number.isFinite(saved[h.key])) {
-      h.target.style.setProperty(h.prop, saved[h.key] + "px");
+      workbench.style.setProperty(h.prop, saved[h.key] + "px");
     }
     const el = $(h.id);
     if (!el) continue;
 
     el.addEventListener("dblclick", () => {
-      h.target.style.removeProperty(h.prop);
+      workbench.style.removeProperty(h.prop);
       delete saved[h.key];
       persist();
     });
@@ -188,9 +392,9 @@ function setupResizers() {
       const [min, max] = h.bounds();
       // Resize the viewport live without recalculating every column on each frame.
       const tables = [];
-      if (h.axis === "vertical") {
+      if (h.stack) {
         tables.push(...$("editor-scroll").querySelectorAll(".output-table"));
-        if (h.key === "inspector") tables.push(...inspector.querySelectorAll(".inspection-table"));
+        tables.push(...h.stack.querySelectorAll(".inspection-table"));
       }
       const widths = tables.map(table => table.getBoundingClientRect().width);
       tables.forEach((table, i) => {
@@ -204,7 +408,7 @@ function setupResizers() {
         raf = 0;
         if (current !== pending) {
           current = pending;
-          h.target.style.setProperty(h.prop, current + "px");
+          workbench.style.setProperty(h.prop, current + "px");
         }
       };
 
@@ -235,6 +439,17 @@ function setupResizers() {
       el.addEventListener("lostpointercapture", onEnd);
     });
   }
+
+  return () => {
+    saved = {};
+    for (const {prop} of handles) workbench.style.removeProperty(prop);
+    try {
+      localStorage.removeItem(storageKey);
+      for (const key of Object.keys(localStorage)) {
+        if (key.startsWith("pyxpl:stack:")) localStorage.removeItem(key);
+      }
+    } catch {}
+  };
 }
 
 function setupWindowChrome() {
@@ -259,13 +474,18 @@ function setupWindowChrome() {
 
 export function setupLayout() {
   setupWindowChrome();
-  setupResizers();
-  $("hide-project").onclick = () => {
-    togglePanel("project", false);
-    $("toggle-project").focus();
+  const resetSizes = setupResizers();
+  setupSidePanels();
+  $("reset-layout").onclick = () => {
+    resetSizes();
+    try {
+      localStorage.removeItem(paneLayoutKey);
+      localStorage.removeItem(legacyPaneSidesKey);
+    } catch {}
+    applyPaneLayout();
+    arrangeSidePanels();
+    report("Default panel layout restored.");
   };
-
-  for (const panel of ["project", "console"]) $("toggle-" + panel).onclick = () => togglePanel(panel);
-  setupStack();
+  $("toggle-console").onclick = () => togglePanel("console");
   $("hide-console").onclick = () => togglePanel("console", false);
 }

@@ -39,6 +39,14 @@ func (w *Workbench) SuggestCellEdit(instruction, kind, source, project, provider
 	return aiedit.Suggest(instruction, kind, source, project, provider, model, effort, notebook, w.Desktop.ProjectFolder)
 }
 
+func (w *Workbench) AskAITab(instruction, openuiPrompt, currentOpenUI, project, provider, model, effort string, history, notebook json.RawMessage) (aiedit.AITabResponse, error) {
+	return aiedit.AskAITab(instruction, openuiPrompt, currentOpenUI, project, provider, model, effort, history, notebook, w.Desktop.ProjectFolder)
+}
+
+func (w *Workbench) AskSQL(instruction, provider, model, effort string, history, sqlContext json.RawMessage) (string, error) {
+	return aiedit.AskSQL(instruction, provider, model, effort, history, sqlContext)
+}
+
 func (w *Workbench) WSLFolders(distro, folder string) ([]string, error) {
 	return wsl.Folders(distro, folder)
 }

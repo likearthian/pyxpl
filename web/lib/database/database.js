@@ -21,6 +21,7 @@ const presets = {
 const fields = ["name", "path", ...Object.keys(presets.postgres), ...Object.keys(presets.bigquery)];
 const profileFields = ["id", "preset", "projects", "hiddenProjects", "hiddenDatasets", "saveMode", "tunnel", ...fields];
 const presetNames = {postgres: "PostgreSQL", mysql: "MySQL", sqlite: "SQLite", duckdb: "DuckDB", adobe: "Adobe Query Service", bigquery: "BigQuery"};
+const presetIcons = {postgres: "postgres", mysql: "mysql", sqlite: "sqlite", duckdb: "duckdb", adobe: "adobe", bigquery: "bigquery"};
 const isFilePreset = preset => preset === "sqlite" || preset === "duckdb";
 const isServerPreset = preset => preset === "postgres" || preset === "mysql" || preset === "adobe";
 const fileLabel = path => (path || "").split(/[\\/]/).filter(Boolean).at(-1) || path;
@@ -795,8 +796,10 @@ export function setupDatabase(state, features) {
         : profile.database + " @ " + profile.host);
     const details = element("details");
     const provider = presetNames[profile.preset];
-    const summary = treeRow("connection", title, profile.preset === "bigquery" ? "bigquery" : "database", title === provider || profile.preset === "bigquery" ? "" : provider);
-    catalogSelection(summary, title, "Connection", provider, "database");
+    const iconName = presetIcons[profile.preset] || "database";
+    const summary = treeRow("connection", title, iconName, title === provider || profile.preset === "bigquery" ? "" : provider);
+    summary.classList.add("db-preset-" + profile.preset);
+    catalogSelection(summary, title, "Connection", provider, iconName);
     if (profile.preset === "bigquery") summary.title = title + " · BigQuery";
     const catalog = element("div", "database-catalog");
     details.append(summary, catalog);

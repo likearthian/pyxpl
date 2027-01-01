@@ -173,12 +173,14 @@ func (q *Queries) runSQL(ctx context.Context, c Connection, billing, sql, mode s
 			return SQLResult{}, err
 		}
 	}
+	query := conn.Query
 	if mode == "read" && !c.adobe() {
 		tx, err := conn.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 		if err != nil {
 			return SQLResult{}, err
 		}
 		defer tx.Rollback(ctx)
+		query = tx.Query
 	} else if c.adobe() && mode == "read" {
 		words := strings.Fields(strings.ToUpper(sql))
 		if (words[0] != "SELECT" && words[0] != "WITH" && words[0] != "SHOW") || adobeMutation.MatchString(sql) {
@@ -186,7 +188,7 @@ func (q *Queries) runSQL(ctx context.Context, c Connection, billing, sql, mode s
 		}
 	}
 	// Extended protocol accepts one statement, with text results for the grid.
-	rows, err := conn.Query(ctx, sql, pgx.QueryExecModeExec, pgx.QueryResultFormats{pgx.TextFormatCode})
+	rows, err := query(ctx, sql, pgx.QueryExecModeExec, pgx.QueryResultFormats{pgx.TextFormatCode})
 	if err != nil {
 		return SQLResult{}, err
 	}

@@ -17,7 +17,14 @@ func TestJupyterSession(t *testing.T) {
 	t.Chdir(filepath.Join("..", "..", ".."))
 	runtime, stop := NewRuntime()
 	defer stop()
-	folder := t.TempDir()
+	root := t.TempDir()
+	folder := filepath.Join(root, "notebooks")
+	if err := os.Mkdir(folder, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "pyxpl_workspace_fixture.py"), []byte("answer = 42\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("IPYTHONDIR", filepath.Join(folder, ".ipython"))
 	t.Setenv("JUPYTER_RUNTIME_DIR", filepath.Join(folder, "runtime"))
 	type runResult struct {
@@ -30,7 +37,7 @@ func TestJupyterSession(t *testing.T) {
 	}
 	run := func(source, python string, bundledRuntime bool) runResult {
 		t.Helper()
-		data, err := runtime.Execute("notebook", python, folder, source, bundledRuntime)
+		data, err := runtime.Execute("notebook", python, folder, source, bundledRuntime, root)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -40,7 +47,7 @@ func TestJupyterSession(t *testing.T) {
 		}
 		return result
 	}
-	first := run("import os\nfrom IPython.display import HTML, display\nanswer = 42\nsettings = {'items': [(answer,)]}\nprint(os.getcwd())\ndisplay(HTML('<table><tr><td>42</td></tr></table>'))", "", false)
+	first := run("import os\nfrom IPython.display import HTML, display\nfrom pyxpl_workspace_fixture import answer\nsettings = {'items': [(answer,)]}\nprint(os.getcwd())\ndisplay(HTML('<table><tr><td>42</td></tr></table>'))", "", false)
 	if first.Status != "ok" || first.ExecutionCount != 1 || !filepath.IsAbs(first.Python) || !bytes.Contains(first.Outputs, []byte("text/html")) || !bytes.Contains(first.Outputs, []byte(filepath.Base(folder))) || !bytes.Contains(first.Variables, []byte("answer")) {
 		t.Fatalf("unexpected first result: %s %s %s", first.Status, first.Outputs, first.Variables)
 	}
@@ -80,7 +87,7 @@ func TestJupyterSession(t *testing.T) {
 	}
 	running := make(chan error, 1)
 	go func() {
-		data, err := runtime.Execute("notebook", "", folder, "while True:\n    pass", false)
+		data, err := runtime.Execute("notebook", "", folder, "while True:\n    pass", false, root)
 		if err == nil && !bytes.Contains(data, []byte("KeyboardInterrupt")) {
 			err = fmt.Errorf("expected KeyboardInterrupt, got %s", data)
 		}

@@ -1,6 +1,5 @@
 import {$} from "../../components/dom.js";
 import {call} from "../api/workbench.js";
-import {report} from "../workbench/notifications.js";
 import {setupAISettings} from "./ai-settings.js";
 
 export function setupSettings(editor) {
@@ -106,12 +105,6 @@ export function setupSettings(editor) {
   $("setting-word-wrap").onchange = (e) => update({wordWrap: e.target.checked});
   $("setting-tab-size").onchange = (e) => update({tabSize: Number(e.target.value)});
   $("setting-completion-key").onchange = (e) => update({completionKey: e.target.value});
-  $("reset-layout").onclick = () => {
-    const wb = document.querySelector(".workbench");
-    for (const prop of ["--explorer-size", "--inspector-size", "--console-size"]) wb.style.removeProperty(prop);
-    try { localStorage.removeItem("pyxpl:panel-sizes"); } catch {}
-    report("Panel sizes reset.");
-  };
   $("reset-settings").onclick = () => {
     if ($("settings-ai-tab").getAttribute("aria-selected") === "true") ai.reset();
     else update({...defaults});

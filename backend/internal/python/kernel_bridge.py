@@ -269,7 +269,7 @@ class KernelBridge:
         self.interrupt_requested = threading.Event()
         self.interrupt_at = None
 
-    def start(self):
+    def start(self, workspace_root):
         try:
             from jupyter_client import KernelManager
             import ipykernel  # noqa: F401
@@ -294,17 +294,25 @@ class KernelBridge:
             self.client = self.manager.blocking_client()
             self.client.start_channels()
         self.client.wait_for_ready(timeout=20)
+        startup_source = DATAFRAME_FORMATTER_SOURCE
+        if workspace_root:
+            startup_source = (
+                "import sys\n"
+                f"if {workspace_root!r} not in sys.path:\n"
+                f"    sys.path.append({workspace_root!r})\n"
+                + startup_source
+            )
         message_id = self.client.execute(
-            "exec(" + repr(DATAFRAME_FORMATTER_SOURCE) + ", {'get_ipython': get_ipython})",
+            "exec(" + repr(startup_source) + ", {'get_ipython': get_ipython})",
             silent=True, store_history=False, allow_stdin=False,
         )
         self.shell_reply(message_id)
 
-    def execute(self, source, bundled_runtime):
+    def execute(self, source, bundled_runtime, workspace_root):
         interpreter = {"python": sys.executable, "bundledRuntime": bundled_runtime}
         try:
             if self.client is None:
-                self.start()
+                self.start(workspace_root)
             reply(started=True)
             if self.interrupt_requested.is_set():
                 reply(result={"status": "interrupted", "outputs": [], "variables": self.variables(), **interpreter})
@@ -501,7 +509,10 @@ def serve():
             elif request["op"] == "execute":
                 bridge.interrupt_at = None
                 bridge.interrupt_requested.clear()
-                worker.submit(bridge.execute, request["source"], request.get("bundledRuntime", False))
+                worker.submit(
+                    bridge.execute, request["source"], request.get("bundledRuntime", False),
+                    request.get("workspaceRoot", ""),
+                )
             elif request["op"] == "complete":
                 worker.submit(bridge.complete, request["source"], int(request.get("cursor", 0)))
             elif request["op"] == "complete_columns":
@@ -518,27 +529,44 @@ def serve():
 
 def parquet_preview(path):
     try:
+        from pyarrow import types as pa_types
         from pyarrow.parquet import ParquetFile
     except ImportError:
         sys.exit("Install pyarrow in PyXPL's default Python environment (python -m pip install pyarrow).")
 
     row_limit = 100
     value_limit = 512
+    json_limit = 64 * 1024
     try:
         with ParquetFile(path) as file:
-            rows = [file.schema_arrow.names]
-            truncated = file.metadata.num_rows > row_limit
+            schema = file.schema_arrow
+            rows = [schema.names]
+            types = [str(field.type) for field in schema]
+            is_nested = [
+                pa_types.is_nested(field.type)
+                for field in schema
+            ]
+            total_rows = file.metadata.num_rows
+            truncated = total_rows > row_limit
             remaining = row_limit
             for batch in file.iter_batches(batch_size=row_limit):
                 columns = batch.columns
                 for index in range(min(batch.num_rows, remaining)):
                     row = []
-                    for column in columns:
+                    for col_idx, column in enumerate(columns):
                         scalar = column[index]
-                        text = str(scalar) if scalar.is_valid else "null"
-                        if len(text) > value_limit:
-                            text = text[:value_limit] + "…"
-                            truncated = True
+                        if not scalar.is_valid:
+                            text = "null"
+                        elif is_nested[col_idx]:
+                            text = json.dumps(scalar.as_py(), default=str, ensure_ascii=False)
+                            if len(text) > json_limit:
+                                text = text[:json_limit] + "…"
+                                truncated = True
+                        else:
+                            text = str(scalar)
+                            if len(text) > value_limit:
+                                text = text[:value_limit] + "…"
+                                truncated = True
                         row.append(text)
                     rows.append(row)
                 remaining = row_limit - (len(rows) - 1)
@@ -546,7 +574,7 @@ def parquet_preview(path):
                     break
     except (OSError, ValueError) as error:
         sys.exit(str(error))
-    return {"rows": rows, "truncated": truncated}
+    return {"rows": rows, "types": types, "totalRows": total_rows, "truncated": truncated}
 
 
 if __name__ == "__main__":

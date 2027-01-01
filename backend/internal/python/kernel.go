@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -200,14 +201,21 @@ func (w *Runtime) getKernel(id, python, folder string, restoreBundledRuntime boo
 	return k, nil
 }
 
-func (w *Runtime) Execute(id, python, folder, source string, restoreBundledRuntime bool) (json.RawMessage, error) {
+func (w *Runtime) Execute(id, python, folder, source string, restoreBundledRuntime bool, workspaceRoot string) (json.RawMessage, error) {
 	k, err := w.getKernel(id, python, folder, restoreBundledRuntime)
 	if err != nil {
 		return nil, err
 	}
 	k.run.Lock()
 	defer k.run.Unlock()
-	if err := k.send(map[string]any{"op": "execute", "source": source, "bundledRuntime": k.bundledRuntime}); err != nil {
+	if location, inWSL := wsl.ParseUNC(folder); inWSL {
+		root, ok := wsl.ParseUNC(workspaceRoot)
+		workspaceRoot = ""
+		if ok && strings.EqualFold(location.Distro, root.Distro) {
+			workspaceRoot = root.Path
+		}
+	}
+	if err := k.send(map[string]any{"op": "execute", "source": source, "bundledRuntime": k.bundledRuntime, "workspaceRoot": workspaceRoot}); err != nil {
 		return nil, errors.New("The Python kernel disconnected. Restart the kernel to continue.")
 	}
 	startup := time.NewTimer(40 * time.Second)

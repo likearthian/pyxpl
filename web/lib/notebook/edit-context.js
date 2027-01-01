@@ -7,7 +7,7 @@ const maxOutputLength = 1600;
 const size = (value) => encoder.encode(JSON.stringify(value)).length;
 
 function textOutput(cell) {
-  if (!Array.isArray(cell.outputs)) return "";
+  if (!Array.isArray(cell?.outputs)) return "";
   return cell.outputs.slice(-4).map((output) => {
     let text = "";
     if (output?.output_type === "error") {
@@ -22,7 +22,7 @@ function textOutput(cell) {
   }).filter(Boolean).join("\n").slice(-maxOutputLength);
 }
 
-export function buildNotebookContext(cells, selected) {
+export function buildNotebookContext(cells, selected, {includeTarget = false} = {}) {
   const targetOutput = textOutput(cells[selected]);
   const available = contentBudget - size(targetOutput);
   const sources = new Map();
@@ -45,14 +45,16 @@ export function buildNotebookContext(cells, selected) {
     return true;
   }
 
+  const expected = cells.length - Number(!includeTarget && Boolean(cells[selected]));
   for (let index = 0; index < cells.length; index++) {
-    if (index !== selected && !add(index)) {
+    if ((includeTarget || index !== selected) && !add(index)) {
       sources.clear();
       remaining = available;
       break;
     }
   }
-  if (sources.size < cells.length - 1) {
+  if (sources.size < expected) {
+    if (includeTarget && cells[selected]) add(selected, true);
     for (let distance = 1; distance < cells.length && remaining > 0; distance++) {
       if (selected - distance >= 0) add(selected - distance, true);
       if (selected + distance < cells.length) add(selected + distance, true);
@@ -69,7 +71,7 @@ export function buildNotebookContext(cells, selected) {
   return {
     target_cell: selected + 1,
     cell_count: cells.length,
-    omitted_cells: cells.length - 1 - sources.size,
+    omitted_cells: expected - sources.size,
     ...(targetOutput ? {target_output: targetOutput} : {}),
     cells: [...sources.values()].sort((a, b) => a.index - b.index),
   };

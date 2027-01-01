@@ -8,7 +8,9 @@
   <title>PyXPL</title>
   <link rel="icon" type="image/png" href="pyxpl-icon.png">
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="openui-ai.css">
   <script defer src="codemirror.js"></script>
+  <script defer src="openui-ai.js"></script>
   <script type="module" src="app.js"></script>
 </head>
 <body>
@@ -26,6 +28,10 @@
       <button id="open-settings" class="icon-btn" title="Settings (Ctrl+,)" aria-label="Open settings" data-icon="settings"></button>
       <button id="open-help" class="icon-btn" type="button" title="Help" aria-label="Help" popovertarget="help-menu" data-icon="help"></button>
     </div>
+    <div class="layout-actions" role="group" aria-label="Side panel layout">
+      <button id="toggle-left-panel" class="icon-btn" type="button" title="Toggle left side panel" aria-label="Toggle left side panel" aria-controls="side-left" aria-pressed="true" data-icon="sidebar-left"></button>
+      <button id="toggle-right-panel" class="icon-btn" type="button" title="Toggle right side panel" aria-label="Toggle right side panel" aria-controls="side-right" aria-pressed="true" data-icon="sidebar-right"></button>
+    </div>
     <div id="window-controls" class="window-controls" role="group" aria-label="Window controls" hidden>
       <button id="window-minimize" type="button" title="Minimize" aria-label="Minimize window" data-icon="minimize"></button>
       <button id="window-maximize" type="button" title="Maximize" aria-label="Maximize window" data-icon="maximize"></button>
@@ -33,24 +39,26 @@
     </div>
   </header>
   <div class="workbench">
-    <aside class="activity island" aria-label="Left workspace panels">
+    <aside id="activity-left" class="activity island" aria-label="Left workspace panels">
       <button id="toggle-project" class="active" title="Toggle project" aria-label="Toggle project" aria-pressed="true" data-icon="layers"></button>
       <div class="spacer"></div>
       <button id="toggle-console" class="active" title="Toggle console" aria-label="Toggle console" aria-pressed="true" data-icon="terminal"></button>
     </aside>
-    <aside id="project" class="project pane island" aria-label="Project">
-      <div class="pane-title project-title">
-        <h2>Project</h2>
-        <div class="pane-actions" role="group" aria-label="Project actions">
-          <button id="project-new" class="icon-btn" title="New notebook" aria-label="New notebook" data-icon="plus"></button>
-          <button id="refresh-project" class="icon-btn" title="Refresh project" aria-label="Refresh project" data-icon="refresh"></button>
-          <button id="collapse-project" class="icon-btn" title="Collapse all folders" aria-label="Collapse all folders" data-icon="layers"></button>
-          <button id="hide-project" class="icon-btn" title="Hide project pane" aria-label="Hide project pane" data-icon="minus"></button>
+    <aside id="side-left" class="side-stack" aria-label="Left side panel">
+      <section id="project" class="project pane island" aria-labelledby="project-heading">
+        <div class="pane-title project-title">
+          <h2 id="project-heading">Project</h2>
+          <div class="pane-actions" role="group" aria-label="Project actions">
+            <button id="project-new" class="icon-btn" title="New notebook" aria-label="New notebook" data-icon="plus"></button>
+            <button id="refresh-project" class="icon-btn" title="Refresh project" aria-label="Refresh project" data-icon="refresh"></button>
+            <button id="collapse-project" class="icon-btn" title="Collapse all folders" aria-label="Collapse all folders" data-icon="layers"></button>
+            <button id="hide-project" class="icon-btn" title="Hide project pane" aria-label="Hide project pane" data-icon="minus"></button>
+          </div>
         </div>
-      </div>
-      <nav id="project-content" aria-label="Project files and libraries"></nav>
+        <nav id="project-content" aria-label="Project files and libraries"></nav>
+      </section>
     </aside>
-    <div id="resize-project" class="splitter vertical" role="separator" aria-orientation="vertical" aria-label="Resize project" title="Drag to resize, double-click to reset"></div>
+    <div id="resize-left" class="splitter vertical" role="separator" aria-orientation="vertical" aria-label="Resize left side panel" title="Drag to resize, double-click to reset"></div>
     <main class="editor island" aria-label="Editor">
       <nav id="tabs" class="tab-strip" aria-label="Open files"></nav>
       <div id="toolbar" class="toolbar">
@@ -62,6 +70,7 @@
         <button id="run-all" class="tool run-all"><span data-icon="play"></span>Run all</button>
         <button id="clear-outputs" class="tool icon-btn" title="Clear all notebook outputs" aria-label="Clear all notebook outputs" data-icon="broom" disabled></button>
         <button id="ai-edit" class="tool" type="button" disabled>AI Edit</button>
+        <button id="open-ai-tab" class="tool" type="button" disabled><span data-icon="sparkle"></span>AI Tab</button>
         <button id="interrupt" class="tool icon-btn" title="Interrupt kernel" aria-label="Interrupt kernel" data-icon="stop"></button>
         <button id="restart" class="tool icon-btn" title="Restart kernel" aria-label="Restart kernel" data-icon="refresh"></button>
         <div class="spacer"></div>
@@ -71,8 +80,8 @@
         <div id="document" class="document"></div>
       </div>
     </main>
-    <div id="resize-inspector" class="splitter vertical" role="separator" aria-orientation="vertical" aria-label="Resize inspector" title="Drag to resize, double-click to reset"></div>
-    <aside id="inspector" class="inspector" aria-label="Right panels">
+    <div id="resize-right" class="splitter vertical" role="separator" aria-orientation="vertical" aria-label="Resize right side panel" title="Drag to resize, double-click to reset"></div>
+    <aside id="side-right" class="side-stack" aria-label="Right side panel">
       <section id="database-pane" class="pane island" aria-labelledby="database-heading" hidden>
         <div class="pane-title">
           <h2 id="database-heading">Database</h2>
@@ -132,7 +141,7 @@
         </div>
       </section>
     </aside>
-    <aside class="activity activity-right island" aria-label="Right workspace panels">
+    <aside id="activity-right" class="activity activity-right island" aria-label="Right workspace panels">
       <button id="toggle-database" title="Toggle Database" aria-label="Toggle Database" aria-pressed="false" data-icon="database"></button>
       <button id="toggle-details" class="active" title="Toggle Inspector" aria-label="Toggle Inspector" aria-pressed="true" data-icon="preview"></button>
       <button id="toggle-packages" class="active" title="Toggle Python packages" aria-label="Toggle Python packages" aria-pressed="true" data-icon="packages"></button>
@@ -398,6 +407,19 @@
       </div>
     </form>
   </dialog>
+  <dialog id="create-file-dialog" aria-labelledby="create-file-title">
+    <form id="create-file-form">
+      <h2 id="create-file-title">New Python file</h2>
+      <p id="create-file-parent"></p>
+      <label for="create-file-name">File name</label>
+      <input id="create-file-name" type="text" autocomplete="off" spellcheck="false" required placeholder="script.py">
+      <p id="create-file-error" role="alert"></p>
+      <div class="dialog-actions">
+        <button id="create-file-cancel" type="button">Cancel</button>
+        <button id="create-file-submit" class="primary" type="submit">Create</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="wsl-folder-dialog" aria-labelledby="wsl-folder-title">
     <form id="wsl-folder-form">
       <h2 id="wsl-folder-title">Open WSL Folder</h2>
@@ -563,7 +585,7 @@
         <section class="settings-group" role="tabpanel" data-settings-panel="layout" hidden>
           <h3>Layout</h3>
           <div class="setting-row">
-            <span>Panel sizes</span>
+            <span>Panel layout</span>
             <button id="reset-layout" type="button" class="setting-btn">Reset panels</button>
           </div>
         </section>

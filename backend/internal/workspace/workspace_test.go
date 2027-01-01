@@ -62,3 +62,48 @@ func TestCreateFolder(t *testing.T) {
 		t.Fatal("expected error when parent is a file")
 	}
 }
+
+func TestPythonFileRoundTripAndExternalEdit(t *testing.T) {
+	workbench := &Workspace{}
+	root := t.TempDir()
+
+	created, err := workbench.CreatePythonFile(root, "script")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created.Name != "script.py" {
+		t.Fatalf("expected .py extension, got %q", created.Name)
+	}
+	if _, err := workbench.CreatePythonFile(root, "script.py"); err == nil {
+		t.Fatal("expected error for duplicate file")
+	}
+	for _, invalid := range []string{"", "   ", ".", "..", "a/b.py", `a\b.py`} {
+		if _, err := workbench.CreatePythonFile(root, invalid); err == nil {
+			t.Fatalf("expected error for invalid file name %q", invalid)
+		}
+	}
+
+	source := "print('hello')\n"
+	updated, err := workbench.SaveTextFile(created.Path, created.Revision, source)
+	if err != nil || updated.Revision == created.Revision {
+		t.Fatalf("save failed: %v", err)
+	}
+	opened, err := workbench.OpenTextFile(created.Path)
+	if err != nil || opened.Revision != updated.Revision || opened.Content != source {
+		t.Fatalf("round-trip failed: %v, %q", err, opened.Content)
+	}
+
+	if err := os.WriteFile(created.Path, []byte("external\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workbench.SaveTextFile(created.Path, updated.Revision, "stale\n"); err == nil {
+		t.Fatal("overwrote an external edit")
+	}
+
+	if err := os.Remove(created.Path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workbench.SaveTextFile(created.Path, updated.Revision, "gone\n"); err == nil {
+		t.Fatal("saved over a deleted file")
+	}
+}

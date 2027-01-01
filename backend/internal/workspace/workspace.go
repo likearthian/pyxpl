@@ -41,6 +41,14 @@ type NotebookFile struct {
 	Notebook json.RawMessage `json:"notebook"`
 }
 
+type TextFile struct {
+	Path     string `json:"path"`
+	Name     string `json:"name"`
+	Folder   string `json:"folder"`
+	Revision string `json:"revision"`
+	Content  string `json:"content"`
+}
+
 func (w *Workspace) Files(folder string) ([]FileEntry, error) {
 	entries, err := os.ReadDir(folder)
 	if err != nil {
@@ -91,6 +99,127 @@ func HideExplorerEntry(name string) bool {
 }
 
 const maxNotebookSize = 32 << 20
+const maxTextFileSize = 4 << 20
+
+func canonicalFilePath(path string) (string, error) {
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if location, inWSL := wsl.ParseUNC(path); inWSL {
+		if canonical, ok := wsl.ParseUNC(resolved); err == nil && ok {
+			location = canonical
+		}
+		path, _ = wsl.Folder(location.Distro, location.Path)
+		return path, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return resolved, nil
+}
+
+func (w *Workspace) CreatePythonFile(parent, name string) (TextFile, error) {
+	name = strings.TrimSpace(name)
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`+"\x00") || filepath.Base(name) != name {
+		return TextFile{}, errors.New("Enter a valid file name")
+	}
+	if !strings.EqualFold(filepath.Ext(name), ".py") {
+		name += ".py"
+	}
+	parent, err := filepath.Abs(parent)
+	if err != nil {
+		return TextFile{}, err
+	}
+	info, err := os.Stat(parent)
+	if err != nil {
+		return TextFile{}, err
+	}
+	if !info.IsDir() {
+		return TextFile{}, errors.New("Parent path is not a folder")
+	}
+	return w.SaveTextFile(filepath.Join(parent, name), "", "")
+}
+
+func (w *Workspace) OpenTextFile(path string) (TextFile, error) {
+	path, err := canonicalFilePath(path)
+	if err != nil {
+		return TextFile{}, err
+	}
+	data, err := readLimited(path, maxTextFileSize+1)
+	if err != nil {
+		return TextFile{}, err
+	}
+	if len(data) > maxTextFileSize {
+		return TextFile{}, errors.New("File exceeds 4 MB")
+	}
+	if !utf8.Valid(data) {
+		return TextFile{}, errors.New("Editing requires UTF-8 text")
+	}
+	return TextFile{
+		Path:     path,
+		Name:     filepath.Base(path),
+		Folder:   filepath.Dir(path),
+		Revision: revision(data),
+		Content:  strings.TrimPrefix(string(data), "\ufeff"),
+	}, nil
+}
+
+func (w *Workspace) SaveTextFile(path, expected, source string) (TextFile, error) {
+	data := []byte(source)
+	if len(data) > maxTextFileSize {
+		return TextFile{}, errors.New("File exceeds 4 MB")
+	}
+	if !utf8.Valid(data) {
+		return TextFile{}, errors.New("File content must be valid UTF-8")
+	}
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return TextFile{}, err
+	}
+	if filepath.Ext(path) == "" {
+		path += ".py"
+	}
+	w.fileMu.Lock()
+	defer w.fileMu.Unlock()
+	old, err := readLimited(path, maxTextFileSize+1)
+	if err == nil {
+		if expected == "" || revision(old) != expected {
+			return TextFile{}, errors.New("The destination already exists or changed on disk. Save under a new name or reopen the file.")
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return TextFile{}, err
+	} else if expected != "" {
+		return TextFile{}, errors.New("The file was removed. Use Save As to choose a destination.")
+	}
+
+	file, err := os.CreateTemp(filepath.Dir(path), ".pyxpl-*.tmp")
+	if err != nil {
+		return TextFile{}, err
+	}
+	defer os.Remove(file.Name())
+	_, writeErr := file.Write(data)
+	syncErr := file.Sync()
+	closeErr := file.Close()
+	if err := errors.Join(writeErr, syncErr, closeErr); err != nil {
+		return TextFile{}, err
+	}
+	if location, inWSL := wsl.ParseUNC(path); inWSL {
+		err = wsl.CommitFile(location, filepath.Base(file.Name()), expected != "")
+	} else if expected == "" {
+		err = os.Link(file.Name(), path)
+	} else {
+		err = os.Rename(file.Name(), path)
+	}
+	if err != nil {
+		return TextFile{}, err
+	}
+	if canonical, err := canonicalFilePath(path); err == nil {
+		path = canonical
+	}
+	return TextFile{Path: path, Name: filepath.Base(path), Folder: filepath.Dir(path), Revision: revision(data), Content: source}, nil
+}
 
 func validateNotebook(data []byte) error {
 	if len(data) > maxNotebookSize {

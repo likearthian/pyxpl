@@ -36,9 +36,9 @@ export function createEditor(state, features) {
     const barBtn = $("status-lsp");
     const wsl = wslLocation(state.active?.folder || state.project.path);
     if (lspInstalling) {
-      if (statusEl) statusEl.textContent = "Installing ty for PyXPL…";
-      if (installBtn) { installBtn.disabled = true; installBtn.textContent = "Installing…"; }
-      if (barBtn) { barBtn.textContent = "Installing LSP…"; barBtn.classList.remove("ready"); barBtn.disabled = true; }
+      if (statusEl) statusEl.textContent = "Installing ty for PyXPLâ€¦";
+      if (installBtn) { installBtn.disabled = true; installBtn.textContent = "Installingâ€¦"; }
+      if (barBtn) { barBtn.textContent = "Installing LSPâ€¦"; barBtn.classList.remove("ready"); barBtn.disabled = true; }
       return;
     }
     if (lspInfo.available) {
@@ -54,15 +54,17 @@ export function createEditor(state, features) {
 
   async function refreshLSPStatus(tab = state.active) {
     const python = tab?.python || "";
-    const folder = tab?.folder || state.project.path;
+    const workspaceRoot = state.project.path;
+    const folder = tab?.folder || workspaceRoot;
     let status;
     try {
-      status = await call("LSPStatus", python, folder);
+      status = await call("LSPStatus", python, folder, workspaceRoot);
     } catch {}
-    if (tab !== state.active || python !== (tab?.python || "") || folder !== (tab?.folder || state.project.path)) return;
+    if (tab !== state.active || python !== (tab?.python || "") || folder !== (tab?.folder || state.project.path) || workspaceRoot !== state.project.path) return;
     lspInfo = status || {available: false};
     updateLSPUI();
     if (lspInfo.available && tab?.kind === "notebook") syncNotebookLSP(tab);
+    if (lspInfo.available && tab?.kind === "python") syncPythonFileLSP(tab);
   }
 
   async function installLSP() {
@@ -70,9 +72,9 @@ export function createEditor(state, features) {
     const folder = state.active?.folder || state.project.path;
     lspInstalling = true;
     updateLSPUI();
-    report("Installing ty language server…");
+    report("Installing ty language serverâ€¦");
     try {
-      await call("InstallLSP", state.active?.python || "", folder);
+      await call("InstallLSP", state.active?.python || "", folder, state.project.path);
       report(wslLocation(folder) ? "Installed ty in the selected WSL Python environment." : "Installed ty for all Python environments.");
     } catch (error) {
       handle(error);
@@ -83,9 +85,25 @@ export function createEditor(state, features) {
   }
 
   function scheduleLSPSync(tab) {
-    if (!lspInfo.available || tab?.kind !== "notebook") return;
+    if (!lspInfo.available || !["notebook", "python"].includes(tab?.kind)) return;
     clearTimeout(lspSyncTimer);
-    lspSyncTimer = setTimeout(() => syncNotebookLSP(tab), 260);
+    lspSyncTimer = setTimeout(() => {
+      if (tab.kind === "python") syncPythonFileLSP(tab);
+      else syncNotebookLSP(tab);
+    }, 260);
+  }
+
+  async function syncPythonFileLSP(tab) {
+    if (!lspInfo.available || tab !== state.active || tab?.kind !== "python") return;
+    const text = tab.content || "";
+    const python = tab.python || "";
+    const request = tab._lspSyncRequest = id();
+    tab._lspSyncedText = text;
+    try {
+      const diags = await call("LSPSync", tab.id, python, tab.folder || state.project.path, text, state.project.path);
+      if (tab !== state.active || (tab.python || "") !== python || tab._lspSyncRequest !== request) return;
+      tab._cm?.setDiagnostics(diags || []);
+    } catch {}
   }
 
   async function syncNotebookLSP(tab) {
@@ -96,7 +114,7 @@ export function createEditor(state, features) {
     tab._lspRanges = ranges;
     tab._lspSyncedText = text;
     try {
-      const diags = await call("LSPSync", tab.id, python, tab.folder || state.project.path, text);
+      const diags = await call("LSPSync", tab.id, python, tab.folder || state.project.path, text, state.project.path);
       if (tab !== state.active || tab.python !== python || tab._lspSyncRequest !== request) return;
       const byCell = new Map();
       for (const r of ranges) byCell.set(r.cellIndex, []);
@@ -143,17 +161,17 @@ export function createEditor(state, features) {
       onLSPComplete: async (line, character) => {
         const pos = await mapToVirtual(line, character);
         if (!pos) return null;
-        return call("LSPComplete", tab.id, tab.python, tab.folder || state.project.path, pos.line, pos.character).catch(() => null);
+        return call("LSPComplete", tab.id, tab.python, tab.folder || state.project.path, pos.line, pos.character, state.project.path).catch(() => null);
       },
       onLSPHover: async (line, character) => {
         const pos = await mapToVirtual(line, character);
         if (!pos) return null;
-        return call("LSPHover", tab.id, tab.python, tab.folder || state.project.path, pos.line, pos.character).catch(() => null);
+        return call("LSPHover", tab.id, tab.python, tab.folder || state.project.path, pos.line, pos.character, state.project.path).catch(() => null);
       },
       onLSPSignatureHelp: async (line, character) => {
         const pos = await mapToVirtual(line, character);
         if (!pos) return null;
-        return call("LSPSignatureHelp", tab.id, tab.python, tab.folder || state.project.path, pos.line, pos.character).catch(() => null);
+        return call("LSPSignatureHelp", tab.id, tab.python, tab.folder || state.project.path, pos.line, pos.character, state.project.path).catch(() => null);
       },
       onStringComplete: (line, end, explicit, preceding) => completePythonString(tab, line, end, explicit, preceding, state.project.path),
       onComplete: (source, cursor) => {
@@ -173,6 +191,50 @@ export function createEditor(state, features) {
     root._cm = cm;
     activeEditors.set(cm, cell);
     cellEditors.set(index, cm);
+    return root;
+  }
+
+  function pythonFileEditor(tab) {
+    const root = element("div", "code-edit cm-host python-file-editor");
+    const ensureSynced = async () => {
+      if (!lspInfo.available || tab?.kind !== "python") return false;
+      if (tab._lspSyncedText !== (tab.content || "")) {
+        await syncPythonFileLSP(tab);
+      }
+      return true;
+    };
+    const cm = window.PyXPLCodeMirror.createEditor(root, {
+      value: tab.content || "",
+      snapshot: snapshots.get(tab),
+      ariaLabel: "Python source for " + tab.name,
+      lineNumbers: editorSettings.lineNumbers,
+      wordWrap: editorSettings.wordWrap,
+      tabSize: editorSettings.tabSize,
+      completionKey: editorSettings.completionKey,
+      onChange: (value) => {
+        tab.content = value;
+        features.workspace.edit(tab);
+      },
+      onLSPComplete: async (line, character) => {
+        if (!(await ensureSynced())) return null;
+        return call("LSPComplete", tab.id, tab.python || "", tab.folder || state.project.path, line, character, state.project.path).catch(() => null);
+      },
+      onLSPHover: async (line, character) => {
+        if (!(await ensureSynced())) return null;
+        return call("LSPHover", tab.id, tab.python || "", tab.folder || state.project.path, line, character, state.project.path).catch(() => null);
+      },
+      onLSPSignatureHelp: async (line, character) => {
+        if (!(await ensureSynced())) return null;
+        return call("LSPSignatureHelp", tab.id, tab.python || "", tab.folder || state.project.path, line, character, state.project.path).catch(() => null);
+      },
+      onStringComplete: (line, end, explicit, preceding) => completePythonString(tab, line, end, explicit, preceding, state.project.path),
+      getNotebookSources: () => [tab.content || ""],
+      getPackages: () => [],
+    });
+    root._cm = cm;
+    tab._cm = cm;
+    activeEditors.set(cm, tab);
+    if (lspInfo.available) scheduleLSPSync(tab);
     return root;
   }
 
@@ -203,15 +265,17 @@ export function createEditor(state, features) {
   }
 
   function destroyEditor(cm) {
-    const cell = activeEditors.get(cm);
-    if (!cell) return;
-    snapshots.set(cell, cm.snapshot());
+    const owner = activeEditors.get(cm);
+    if (!owner) return;
+    snapshots.set(owner, cm.snapshot());
+    if (owner._cm === cm) owner._cm = null;
     activeEditors.delete(cm);
     cm.destroy();
   }
 
   function clearDiagnostics() {
     for (const cm of cellEditors.values()) cm.setDiagnostics([]);
+    if (state.active?.kind === "python") state.active._cm?.setDiagnostics([]);
   }
 
   function configure(settings) {
@@ -222,5 +286,5 @@ export function createEditor(state, features) {
     }
   }
 
-  return {clearDiagnostics, codeEditor, configure, destroyEditors, destroyTextEditor, installLSP, get lspAvailable() { return lspInfo.available; }, refreshLSPStatus, scheduleLSPSync, textEditor};
+  return {clearDiagnostics, codeEditor, configure, destroyEditors, destroyTextEditor, installLSP, get lspAvailable() { return lspInfo.available; }, pythonFileEditor, refreshLSPStatus, scheduleLSPSync, textEditor};
 }

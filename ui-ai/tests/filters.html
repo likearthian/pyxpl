@@ -1,0 +1,64 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Dashboard filter regression</title>
+<script src="../../web/openui-ai.js"></script>
+<div id="dashboard"></div>
+<pre id="result">Pending</pre>
+<script>
+const host = document.querySelector("#dashboard");
+const result = document.querySelector("#result");
+const waitFor = async (check, description) => {
+  for (let i = 0; i < 60; i++) {
+    if (check()) return;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  throw new Error(description + " " + host.innerText);
+};
+async function test() {
+  const calls = [];
+  const actions = [];
+  const instance = PyXPLOpenUI.mount(host, {
+    response: `root = Stack([region, search, table, chart, count, live, reset, followUp])
+$region = "East"
+$search = "Paris"
+region = Select("Region", $region, ["East", "West"])
+search = TextInput("City", $search, "Enter a city")
+rows = [{region: "East", sales: 10}, {region: "West", sales: 20}, {region: "West", sales: 30}]
+filtered = @Filter(rows, "region", "==", $region)
+table = Table("Sales", ["region","sales"], filtered)
+chart = BarChart("Sales", filtered, "region", "sales")
+count = StatCard("Count", @Count(filtered))
+data = Query("py_query", {code: "result = filters", filters: {region: $region, city: $search}}, {city: "Loading"})
+live = Text(data.city)
+reset = Button("Reset region", @Reset($region))
+followUp = Button("Explain", @ToAssistant("Explain these results"))`,
+    onAction: event => actions.push(event),
+    toolProvider: {py_query: async args => {
+      calls.push(args.filters);
+      return args.filters;
+    }},
+  });
+  await waitFor(() => host.querySelector("select") && host.querySelector("input"), "Missing controls");
+  const select = host.querySelector("select");
+  const input = host.querySelector("input");
+  const matches = n => host.querySelectorAll("tbody tr").length === n &&
+    host.querySelectorAll("svg rect").length === n &&
+    host.querySelector(".openui-stat-value")?.textContent === String(n);
+  await waitFor(() => matches(1) && input.value === "Paris" && select.value === "East" && host.innerText.includes("Paris"), "Initial filter failed");
+  select.value = "West";
+  select.dispatchEvent(new Event("change", {bubbles: true}));
+  await waitFor(() => matches(2) && calls.at(-1)?.region === "West", "Region change failed");
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "Lyon");
+  input.dispatchEvent(new Event("input", {bubbles: true}));
+  await waitFor(() => host.innerText.includes("Lyon") && calls.at(-1)?.region === "West" && matches(2), "City change failed");
+  const [reset, followUp] = host.querySelectorAll(".openui-btn");
+  reset.click();
+  await waitFor(() => select.value === "East" && matches(1), "Reset action failed");
+  followUp.click();
+  await waitFor(() => actions.some(event => event.type === "continue_conversation" &&
+    event.humanFriendlyMessage === "Explain these results"), "Follow-up action failed");
+  instance.unmount();
+  result.textContent = "PASS";
+}
+test().catch(error => result.textContent = "FAIL " + error.message);
+</script>

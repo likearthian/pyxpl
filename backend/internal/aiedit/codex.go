@@ -10,17 +10,25 @@ import (
 
 const maxCodexLookups = 8
 
-func openIsolatedCodex(ctx context.Context, model string, withWorkspace bool) (*codexRPC, string, func(), error) {
+func openIsolatedCodex(ctx context.Context, model string, withWorkspace bool, baseInst ...string) (*codexRPC, string, func(), error) {
 	paths, err := codexPaths()
 	if err != nil {
 		return nil, "", nil, err
+	}
+	systemInst := instructions
+	devInst := "Return the proposed cell source using the supplied output schema."
+	if len(baseInst) > 0 && baseInst[0] != "" {
+		systemInst = baseInst[0]
+	}
+	if len(baseInst) > 1 && baseInst[1] != "" {
+		devInst = baseInst[1]
 	}
 	var firstError error
 	for _, path := range paths {
 		rpc, closeProcess, err := openCodex(ctx, path)
 		if err == nil {
 			var threadID string
-			threadID, err = rpc.isolatedThread(model, withWorkspace)
+			threadID, err = rpc.isolatedThread(model, withWorkspace, systemInst, devInst)
 			if err == nil {
 				err = rpc.checkManagedHooks(map[string]string{"threadId": threadID})
 				if err == nil {
@@ -101,12 +109,20 @@ func suggestWithCodex(ctx context.Context, model, effort, user string, root *os.
 	return rpc.editTurn(threadID, effort, user, root, project, currentProject)
 }
 
-func (rpc *codexRPC) isolatedThread(model string, withWorkspace bool) (string, error) {
+func (rpc *codexRPC) isolatedThread(model string, withWorkspace bool, inst ...string) (string, error) {
+	baseInst := instructions
+	devInst := "Return the proposed cell source using the supplied output schema."
+	if len(inst) > 0 && inst[0] != "" {
+		baseInst = inst[0]
+	}
+	if len(inst) > 1 && inst[1] != "" {
+		devInst = inst[1]
+	}
 	params := map[string]any{
 		"cwd": rpc.cwd, "modelProvider": "openai",
 		"ephemeral": true, "isolatedDynamicTools": true, "environments": []any{},
 		"approvalPolicy": "never", "sandbox": "read-only",
-		"baseInstructions": instructions, "developerInstructions": "Return the proposed cell source using the supplied output schema.",
+		"baseInstructions": baseInst, "developerInstructions": devInst,
 		"dynamicTools": []any{},
 	}
 	if model != "" {

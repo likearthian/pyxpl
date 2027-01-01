@@ -58,6 +58,7 @@ type lspClient struct {
 	exe     string
 	python  string
 	folder  string
+	root    string
 	cmd     *exec.Cmd
 	stdin   io.WriteCloser
 	writeMu sync.Mutex
@@ -182,7 +183,19 @@ func docURI(folder, docID string) string {
 	return pathToFileURI(filepath.Join(base, ".pyxpl_"+docID+".py"))
 }
 
-func startLSPClient(python, folder string) (*lspClient, error) {
+func lspWorkspaceRoot(folder, workspaceRoot string) string {
+	if workspaceRoot == "" {
+		return folder
+	}
+	location, inWSL := wsl.ParseUNC(folder)
+	root, rootInWSL := wsl.ParseUNC(workspaceRoot)
+	if inWSL != rootInWSL || (inWSL && !strings.EqualFold(location.Distro, root.Distro)) {
+		return folder
+	}
+	return workspaceRoot
+}
+
+func startLSPClient(python, folder, root string) (*lspClient, error) {
 	location, inWSL := wsl.ParseUNC(folder)
 	var server, exe, py string
 	var cmd *exec.Cmd
@@ -240,6 +253,7 @@ func startLSPClient(python, folder string) (*lspClient, error) {
 		exe:     exe,
 		python:  python,
 		folder:  folder,
+		root:    root,
 		cmd:     cmd,
 		stdin:   stdin,
 		pending: make(map[int64]chan json.RawMessage),
@@ -256,8 +270,8 @@ func startLSPClient(python, folder string) (*lspClient, error) {
 	}()
 
 	var rootURI any = nil
-	if folder != "" {
-		rootURI = pathToFileURI(folder)
+	if root != "" {
+		rootURI = pathToFileURI(root)
 	}
 	initParams := map[string]any{
 		"processId": os.Getpid(),
@@ -286,7 +300,7 @@ func startLSPClient(python, folder string) (*lspClient, error) {
 	}
 	if uri, ok := rootURI.(string); ok && uri != "" {
 		initParams["workspaceFolders"] = []map[string]any{
-			{"uri": uri, "name": filepath.Base(folder)},
+			{"uri": uri, "name": filepath.Base(root)},
 		}
 	}
 	if server == "ty" && py != "" {
@@ -515,17 +529,18 @@ func (c *lspClient) stop() {
 	}
 }
 
-func (w *Runtime) ensureLSP(python, folder string) (*lspClient, error) {
+func (w *Runtime) ensureLSP(python, folder, workspaceRoot string) (*lspClient, error) {
+	root := lspWorkspaceRoot(folder, workspaceRoot)
 	w.lspMu.Lock()
 	defer w.lspMu.Unlock()
-	if w.lsp != nil && w.lsp.isAlive() && w.lsp.python == python && w.lsp.folder == folder {
+	if w.lsp != nil && w.lsp.isAlive() && w.lsp.python == python && w.lsp.folder == folder && w.lsp.root == root {
 		return w.lsp, nil
 	}
 	if w.lsp != nil {
 		w.lsp.stop()
 		w.lsp = nil
 	}
-	client, err := startLSPClient(python, folder)
+	client, err := startLSPClient(python, folder, root)
 	if err != nil || client == nil {
 		return nil, err
 	}
@@ -543,7 +558,8 @@ func (w *Runtime) stopLSP() {
 	}
 }
 
-func (w *Runtime) LSPStatus(python, folder string) LSPInfo {
+func (w *Runtime) LSPStatus(python, folder, workspaceRoot string) LSPInfo {
+	root := lspWorkspaceRoot(folder, workspaceRoot)
 	var name, exe string
 	if location, ok := wsl.ParseUNC(folder); ok {
 		name = "ty"
@@ -552,7 +568,7 @@ func (w *Runtime) LSPStatus(python, folder string) LSPInfo {
 		name, exe, _ = findLSPBinary(python)
 	}
 	w.lspMu.Lock()
-	running := w.lsp != nil && w.lsp.python == python && w.lsp.folder == folder && w.lsp.exe == exe && w.lsp.isAlive()
+	running := w.lsp != nil && w.lsp.python == python && w.lsp.folder == folder && w.lsp.root == root && w.lsp.exe == exe && w.lsp.isAlive()
 	w.lspMu.Unlock()
 	return LSPInfo{
 		Available: exe != "",
@@ -562,13 +578,13 @@ func (w *Runtime) LSPStatus(python, folder string) LSPInfo {
 	}
 }
 
-func (w *Runtime) InstallLSP(python, folder string) (LSPInfo, error) {
+func (w *Runtime) InstallLSP(python, folder, workspaceRoot string) (LSPInfo, error) {
 	if location, ok := wsl.ParseUNC(folder); ok {
 		if err := installWSLTy(location, python); err != nil {
 			return LSPInfo{}, err
 		}
 		w.stopLSP()
-		return w.LSPStatus(python, folder), nil
+		return w.LSPStatus(python, folder, workspaceRoot), nil
 	}
 	py := resolvePythonPath(python)
 	if py == "" {
@@ -603,9 +619,9 @@ func (w *Runtime) InstallLSP(python, folder string) (LSPInfo, error) {
 			msg = msg[len(msg)-400:]
 		}
 		if msg != "" {
-			return w.LSPStatus(python, folder), fmt.Errorf("Failed to install ty: %s", msg)
+			return w.LSPStatus(python, folder, workspaceRoot), fmt.Errorf("Failed to install ty: %s", msg)
 		}
-		return w.LSPStatus(python, folder), fmt.Errorf("Failed to install ty: %w", err)
+		return w.LSPStatus(python, folder, workspaceRoot), fmt.Errorf("Failed to install ty: %w", err)
 	}
 	scripts := "bin"
 	if runtime.GOOS == "windows" {
@@ -626,11 +642,11 @@ func (w *Runtime) InstallLSP(python, folder string) (LSPInfo, error) {
 	if err != nil {
 		return LSPInfo{}, fmt.Errorf("save the PyXPL language server: %w", err)
 	}
-	return w.LSPStatus(python, folder), nil
+	return w.LSPStatus(python, folder, workspaceRoot), nil
 }
 
-func (w *Runtime) LSPSync(docID, python, folder, text string) ([]LSPDiagnostic, error) {
-	c, err := w.ensureLSP(python, folder)
+func (w *Runtime) LSPSync(docID, python, folder, text, workspaceRoot string) ([]LSPDiagnostic, error) {
+	c, err := w.ensureLSP(python, folder, workspaceRoot)
 	if err != nil || c == nil {
 		return nil, nil
 	}
@@ -669,8 +685,8 @@ func (w *Runtime) LSPSync(docID, python, folder, text string) ([]LSPDiagnostic, 
 	return diags, nil
 }
 
-func (w *Runtime) LSPComplete(docID, python, folder string, line, character int) ([]LSPCompletionItem, error) {
-	c, err := w.ensureLSP(python, folder)
+func (w *Runtime) LSPComplete(docID, python, folder string, line, character int, workspaceRoot string) ([]LSPCompletionItem, error) {
+	c, err := w.ensureLSP(python, folder, workspaceRoot)
 	if err != nil || c == nil {
 		return nil, nil
 	}
@@ -699,8 +715,8 @@ func (w *Runtime) LSPComplete(docID, python, folder string, line, character int)
 	return items, nil
 }
 
-func (w *Runtime) LSPHover(docID, python, folder string, line, character int) (string, error) {
-	c, err := w.ensureLSP(python, folder)
+func (w *Runtime) LSPHover(docID, python, folder string, line, character int, workspaceRoot string) (string, error) {
+	c, err := w.ensureLSP(python, folder, workspaceRoot)
 	if err != nil || c == nil {
 		return "", nil
 	}
@@ -749,8 +765,8 @@ func (w *Runtime) LSPHover(docID, python, folder string, line, character int) (s
 	return "", nil
 }
 
-func (w *Runtime) LSPSignatureHelp(docID, python, folder string, line, character int) (*LSPSignature, error) {
-	c, err := w.ensureLSP(python, folder)
+func (w *Runtime) LSPSignatureHelp(docID, python, folder string, line, character int, workspaceRoot string) (*LSPSignature, error) {
+	c, err := w.ensureLSP(python, folder, workspaceRoot)
 	if err != nil || c == nil {
 		return nil, nil
 	}

@@ -1,4 +1,4 @@
-const effortLabels = {none: "None", minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Maximum"};
+export const effortLabels = {none: "None", minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Maximum"};
 
 export function isKnownEffort(value) {
   return Object.hasOwn(effortLabels, value);

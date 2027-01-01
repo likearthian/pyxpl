@@ -138,8 +138,22 @@ export function createCatalog(connection) {
       if (!meta) return null;
       return {path: [project,schema,table].filter(Boolean), kind, columns: meta.columns || []};
     }
+    async function browseSchemas() {
+      if (!bigquery || !primary) return [];
+      const names = await datasets(p, primary);
+      return names.filter(name => !p.hiddenDatasets?.[primary]?.includes(name))
+        .map(name => [primary, name]);
+    }
+    async function browseTables(scope, onDataset) {
+      if (!bigquery) return (await tables(p)).map(({schema, name}) => [schema, name].filter(Boolean));
+      const groups = await Promise.allSettled(scope.map(async ([project, schema]) =>
+        (await tables(p, project, schema)).map(({name}) => [project, schema, name])));
+      groups.forEach((group, index) => onDataset?.(scope[index], group.status === "fulfilled"));
+      if (groups.length && groups.every(group => group.status === "rejected")) throw groups[0].reason;
+      return groups.flatMap(group => group.status === "fulfilled" ? group.value : []);
+    }
     return {
-      bigquery, dialect:p.preset, relations, object,
+      bigquery, dialect:p.preset, relations, object, browseSchemas, browseTables,
       columns: async parts => (await object(parts, false))?.columns || [],
       continue:resume,
     };

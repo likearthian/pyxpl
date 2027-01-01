@@ -247,7 +247,7 @@ function grid(snapshot, controls) {
       header.append(th);
     }
     const body = table.createTBody();
-    (remote ? order : order.slice(start,start+size)).forEach((r,k) => {
+    pageRows().forEach((r,k) => {
       const tr = body.insertRow();
       const title = "Row " + (start+k+1);
       const fields = () => visible.map(i => [columns[i].name, rows[r][i], columns[i].type]);
@@ -285,11 +285,29 @@ function grid(snapshot, controls) {
     box.scrollTop = 0;
     if (!order.length) box.append(element("p","sql-empty",rows.length ? "No rows match the filter." : "No rows returned."));
   }
+  function pageRows() {
+    return remote ? order : order.slice(page * size, (page + 1) * size);
+  }
+  function aiSample() {
+    const selected = visible.slice(0, 12);
+    const sampleRows = pageRows();
+    const clip = (value, limit) => value == null || value.length <= limit
+      ? value : value.slice(0, limit) + "…";
+    return {
+      total_rows: total,
+      page: page + 1,
+      filtered: Boolean(search.value),
+      matching_rows_on_page: sampleRows.length,
+      columns: selected.map(i => ({name: clip(columns[i].name, 80), type: clip(columns[i].type, 40)})),
+      omitted_columns: columns.length - selected.length,
+      rows: sampleRows.slice(0, 10).map(r => selected.map(i => clip(rows[r][i], 60))),
+    };
+  }
   draw();
-  return root;
+  return {root, aiSample};
 }
 
-export function resultPanel(rerun, stop) {
+export function resultPanel(rerun, stop, onActiveChange) {
   const root = element("section","sql-results");
   const tabs = element("div","result-strip");
   const body = element("div","result-body");
@@ -323,8 +341,9 @@ export function resultPanel(rerun, stop) {
   function show(snapshot) {
     active = snapshot || null;
     update();
-    body.replaceChildren(active?.grid || log);
+    body.replaceChildren(active?.grid.root || log);
     strip.querySelector(".active")?.scrollIntoView({block:"nearest",inline:"nearest"});
+    onActiveChange?.();
   }
   function message(text, error = false, reveal = true) {
     const line = element("div",error ? "sql-error" : "");
@@ -344,5 +363,14 @@ export function resultPanel(rerun, stop) {
   }
   show(null);
   return {root, message, add, full:() => snapshots.length >= 16 && snapshots.every(s => s.pinned || s.exporting),
+    activeResult: () => active?.id,
+    aiSample() {
+      if (!active) return undefined;
+      const sample = {result: active.id, query: active.sql.slice(0, 1600),
+        query_truncated: active.sql.length > 1600, ...active.grid.aiSample()};
+      const encoder = new TextEncoder();
+      while (sample.rows.length && encoder.encode(JSON.stringify(sample)).length > 14 * 1024) sample.rows.pop();
+      return sample;
+    },
     reset() { snapshots.forEach(release); snapshots.length = 0; log.replaceChildren(); sequence = 0; show(null); }};
 }

@@ -9,6 +9,7 @@ import {handle, report} from "../workbench/notifications.js";
 import {loadNotebookSession, saveNotebookSession} from "./notebook-session.js";
 import {workspacePathKey, wslLocation} from "./paths.js";
 import {setupWSLFolderPicker} from "./wsl-folder.js";
+import {createDataViewer} from "./data-viewer.js";
 
 function projectName(folder) {
   const wsl = wslLocation(folder);
@@ -50,8 +51,16 @@ export function createWorkspace(state, features, view) {
     };
   }
 
+  function pythonTab(name, file = {}) {
+    return {
+      id: id(), kind: "python", name, path: file.path || "", folder: file.folder || "",
+      revision: file.revision || "", content: file.content || "",
+      change: 0, saved: 0, scroll: 0, scrollLeft: 0,
+    };
+  }
+
   function hasChanges(tab) {
-    return ["notebook", "sql"].includes(tab.kind) && tab.change !== tab.saved;
+    return ["notebook", "sql", "ai", "python"].includes(tab.kind) && tab.change !== tab.saved;
   }
 
   function updateUnsaved() {
@@ -70,7 +79,7 @@ export function createWorkspace(state, features, view) {
     view.updateStatus();
     updateUnsaved();
     if (wasTemporary) persistSession();
-    if (tab.kind === "notebook") features.editor.scheduleLSPSync(tab);
+    if (["notebook", "python"].includes(tab.kind)) features.editor.scheduleLSPSync(tab);
   }
 
   function activate(tab) {
@@ -80,6 +89,7 @@ export function createWorkspace(state, features, view) {
       const scroller = editorScroll.querySelector(".preview-scroll") || editorScroll;
       state.active.scroll = scroller.scrollTop;
       state.active.scrollLeft = scroller.scrollLeft;
+      if (state.active.kind === "ai") features.aiTab.unmount(state.active);
       if (state.active.kind === "notebook") state.active.consoleDraft = $("console-input").value;
     }
     state.active = tab;
@@ -127,6 +137,28 @@ export function createWorkspace(state, features, view) {
     features.cells.focusCell(0);
   }
 
+  function newPythonFile() {
+    const count = tabs.filter((tab) => tab.kind === "python" && !tab.path).length + 1;
+    const name = "untitled_" + count + ".py";
+    const tab = pythonTab(name, {folder: state.project.path});
+    tab.change++;
+    addTab(tab);
+    updateUnsaved();
+    tab._cm?.view?.focus();
+  }
+
+  async function openPythonFile(path, temporary = false, isCurrent = () => true) {
+    const existing = tabs.find((tab) => workspacePathKey(tab.path) === workspacePathKey(path));
+    if (existing) return showFileTab(existing, temporary);
+    const file = await call("OpenTextFile", path);
+    if (!isCurrent()) return;
+    const opened = tabs.find((tab) => workspacePathKey(tab.path) === workspacePathKey(file.path));
+    if (opened) return showFileTab(opened, temporary);
+    const tab = pythonTab(file.name, file);
+    if (!state.project.path) await setProject(file.folder, tab, temporary, isCurrent);
+    else addTab(tab, temporary);
+  }
+
   async function openNotebook(path, temporary = false, isCurrent = () => true) {
     const existing = tabs.find((tab) => workspacePathKey(tab.path) === workspacePathKey(path));
     if (existing) return showFileTab(existing, temporary);
@@ -163,6 +195,8 @@ export function createWorkspace(state, features, view) {
         if (sample) showFileTab(sample, temporary);
         else addTab(notebookTab(sampleBook(), entry.name, {example: true}), temporary);
       } else if (book) await openNotebook(entry.path, temporary, isCurrent);
+      else if (/\.py$/i.test(entry.name)) await openPythonFile(entry.path, temporary, isCurrent);
+      else if (/\.ai\.json$/i.test(entry.name)) await features.aiTab.openSidecarFile(entry);
       else await openPreview(entry, temporary, isCurrent);
     } catch (error) {
       if (isCurrent()) handle(error);
@@ -176,6 +210,7 @@ export function createWorkspace(state, features, view) {
       const path = await call("Pick", kind, state.project.path);
       if (path && kind === "folder") await setProject(path);
       if (path && kind === "notebook") await openNotebook(path);
+      if (path && kind === "python-file") await openPythonFile(path);
     } catch (error) {
       handle(error);
     } finally {
@@ -237,9 +272,33 @@ export function createWorkspace(state, features, view) {
     return true;
   }
 
+  async function savePythonFile(tab, as = false) {
+    if (tab?.kind !== "python" || tab.saving) return;
+    tab.saving = true;
+    try {
+      const path = as || !tab.path ? await call("PickSavePython", tab.folder || state.project.path, tab.name) : tab.path;
+      if (!path) return;
+      const savedChange = tab.change;
+      const revision = path === tab.path ? tab.revision : "";
+      const file = await call("SaveTextFile", path, revision, tab.content || "");
+      Object.assign(tab, {path: file.path, name: file.name, folder: file.folder, revision: file.revision, saved: savedChange});
+      renderTabs();
+      view.updateStatus();
+      updateUnsaved();
+      report("Saved " + tab.name);
+      await refreshProject();
+    } catch (error) {
+      handle(error);
+    } finally {
+      tab.saving = false;
+    }
+  }
+
   async function saveNotebook(as = false) {
     const tab = state.active;
     if (tab?.kind === "sql") return features.database.saveSQL(tab);
+    if (tab?.kind === "ai") return features.aiTab.save(tab);
+    if (tab?.kind === "python") return savePythonFile(tab, as);
     if (tab?.kind !== "notebook" || tab.saving) return;
     tab.saving = true;
     let changingRuntime = false;
@@ -319,9 +378,15 @@ export function createWorkspace(state, features, view) {
       tab.releaseResults();
       tab.cm.destroy();
     }
+    if (tab.kind === "ai") {
+      features.aiTab.unmount(tab);
+    }
     if (state.projectNotebook === tab) state.projectNotebook = tabs.findLast((item) => item.kind === "notebook") || null;
     if (tab.kind === "notebook") {
       call("StopKernel", tab.id).catch(handle);
+      call("LSPCloseDoc", tab.id, tab.folder || state.project.path).catch(() => {});
+    }
+    if (tab.kind === "python") {
       call("LSPCloseDoc", tab.id, tab.folder || state.project.path).catch(() => {});
     }
   }
@@ -363,7 +428,50 @@ export function createWorkspace(state, features, view) {
     if (changed || !watch) renderProject();
   }
 
-  function projectRow({key, name, glyph, detail, open, selected, folder, action, pin}, depth) {
+  function fileIcon(name, dir = false, book = false) {
+    if (dir) return {glyph: "folder", tone: "folder"};
+    if (book) return {glyph: "notebook", tone: "notebook"};
+    const lower = (name || "").toLowerCase();
+    if (lower.endsWith(".ai.json")) return {glyph: "sparkle", tone: "ai"};
+    if (lower === "dockerfile" || lower === "makefile" || lower === "go.mod" || lower === "go.sum") {
+      return {glyph: "config", tone: "config"};
+    }
+    if (lower === "requirements.txt" || lower === "pyproject.toml") {
+      return {glyph: "packages", tone: "packages"};
+    }
+    const dot = lower.lastIndexOf(".");
+    const ext = dot >= 0 ? lower.slice(dot) : "";
+    switch (ext) {
+      case ".py": case ".pyw": case ".pyi":
+        return {glyph: "python", tone: "python"};
+      case ".sql":
+        return {glyph: "database", tone: "sql"};
+      case ".csv": case ".tsv": case ".parquet": case ".xlsx": case ".xls":
+        return {glyph: "table", tone: "data"};
+      case ".json": case ".jsonl": case ".geojson":
+        return {glyph: "variables", tone: "json"};
+      case ".md": case ".markdown": case ".mdx": case ".rst":
+        return {glyph: "markdown", tone: "markdown"};
+      case ".yml": case ".yaml": case ".toml": case ".ini": case ".cfg": case ".conf": case ".env": case ".properties":
+        return {glyph: "config", tone: "config"};
+      case ".sh": case ".bash": case ".zsh": case ".ps1": case ".bat": case ".cmd":
+        return {glyph: "terminal", tone: "shell"};
+      case ".js": case ".mjs": case ".cjs": case ".jsx":
+        return {glyph: "code", tone: "js"};
+      case ".ts": case ".tsx":
+        return {glyph: "code", tone: "ts"};
+      case ".go": case ".rs": case ".java": case ".c": case ".h": case ".cpp": case ".hpp": case ".css": case ".html": case ".xml":
+        return {glyph: "code", tone: "code"};
+      case ".png": case ".jpg": case ".jpeg": case ".gif": case ".webp": case ".ico": case ".bmp": case ".svg":
+        return {glyph: "image", tone: "image"};
+      case ".zip": case ".tar": case ".gz": case ".bz2": case ".xz": case ".7z": case ".rar":
+        return {glyph: "archive", tone: "archive"};
+      default:
+        return {glyph: "file", tone: "file"};
+    }
+  }
+
+  function projectRow({key, name, glyph, tone, detail, open, selected, folder, action, pin}, depth) {
     const button = element("button", "tree-row");
     button.type = "button";
     button.dataset.projectRow = key;
@@ -379,7 +487,7 @@ export function createWorkspace(state, features, view) {
       icon(arrow, open ? "chevron" : "right");
     }
 
-    button.append(arrow, icon(element("span", "tree-icon tree-icon-" + glyph), glyph),
+    button.append(arrow, icon(element("span", "tree-icon tree-icon-" + (tone || glyph)), glyph),
       element("span", "tree-label", name));
     if (detail) button.append(element("span", "tree-detail", detail));
     button.onclick = action;
@@ -390,14 +498,13 @@ export function createWorkspace(state, features, view) {
   function treeEntry(entry, depth, group, parentPath = "") {
     const open = expanded.has(entry.path);
     const book = entry.path === "example-notebook" || /\.ipynb$/i.test(entry.name);
-    const glyph = entry.dir ? "folder" : book ? "notebook"
-      : /\.(csv|tsv)$/i.test(entry.name) ? "table"
-      : /\.json$/i.test(entry.name) ? "variables" : "file";
+    const {glyph, tone} = fileIcon(entry.name, entry.dir, book);
     const folder = group === "workspace" && state.project.path ? (entry.dir ? entry.path : parentPath) : "";
     return projectRow({
       key: group + ":" + entry.path,
       name: entry.name,
       glyph,
+      tone,
       detail: entry.detail,
       open: entry.dir ? open : undefined,
       folder,
@@ -552,7 +659,12 @@ export function createWorkspace(state, features, view) {
       const baseTitle = tab.temporary ? (tab.path || tab.name) + " · Temporary preview" : tab.path || tab.name;
       open.title = tab.kind === "sql" && tab.ownerLabel ? baseTitle + " · " + tab.ownerLabel + (tab.dialectLabel ? " (" + tab.dialectLabel + ")" : "") : baseTitle;
       if (tab === state.active) open.setAttribute("aria-current", "page");
-      open.append(icon(element("span", "tab-icon"), tab.kind === "notebook" ? "notebook" : tab.kind === "sql" ? "terminal" : "file"), element("span", "", tab.name));
+      const tabGlyph = tab.kind === "notebook" ? "notebook"
+        : tab.kind === "sql" ? "database"
+        : tab.kind === "ai" ? "sparkle"
+        : tab.kind === "python" ? "python"
+        : fileIcon(tab.name).glyph;
+      open.append(icon(element("span", "tab-icon"), tabGlyph), element("span", "", tab.name));
       if (tab.kind === "sql" && tab.ownerLabel) {
         open.append(element("span", "tab-conn", tab.ownerLabel));
       }
@@ -585,10 +697,37 @@ export function createWorkspace(state, features, view) {
     const root = $("document");
     root.replaceChildren();
     const sql = state.active?.kind === "sql";
-    $("toolbar").hidden = sql;
+    const ai = state.active?.kind === "ai";
+    const py = state.active?.kind === "python";
+    const dataPreview = state.active?.kind === "preview" && Boolean(state.active.rows?.length);
+    $("toolbar").hidden = sql || ai || py || dataPreview;
     root.closest(".editor").classList.toggle("sql-active", sql);
+    root.closest(".editor").classList.toggle("ai-active", ai);
+    root.closest(".editor").classList.toggle("python-active", py);
+    root.closest(".editor").classList.toggle("preview-data-active", dataPreview);
     if (sql) {
       features.database.mountSQL(state.active, root);
+      return;
+    }
+    if (ai) {
+      features.aiTab.mount(state.active, root);
+      view.updateStatus();
+      return;
+    }
+    if (py) {
+      const tab = state.active;
+      const viewEl = element("section", "python-file-view");
+      const bar = element("div", "python-file-bar");
+      const meta = element("div", "python-file-meta");
+      meta.append(element("span", "python-file-name", tab.name));
+      meta.append(element("span", "python-file-path", tab.path || "Unsaved file"));
+      const saveBtn = element("button", "tool", "Save");
+      saveBtn.type = "button";
+      saveBtn.onclick = () => savePythonFile(tab);
+      bar.append(meta, saveBtn);
+      viewEl.append(bar, features.editor.pythonFileEditor(tab));
+      root.append(viewEl);
+      view.updateStatus();
       return;
     }
     if (!state.active) {
@@ -601,9 +740,12 @@ export function createWorkspace(state, features, view) {
       return;
     }
     if (state.active.kind === "preview") {
-      root.append(header(state.active.name, state.active.truncated ? "File preview · truncated" : "File preview", state.active.rows ? "table" : "file"));
-      if (state.active.rows?.length) root.append(previewTable(state.active.rows));
-      else root.append(element("pre", "preview-text", state.active.text || "This file is empty."));
+      if (state.active.rows?.length) {
+        root.append(createDataViewer(state.active));
+        return;
+      }
+      root.append(header(state.active.name, state.active.truncated ? "File preview · truncated" : "File preview", "file"));
+      root.append(element("pre", "preview-text", state.active.text || "This file is empty."));
       return;
     }
     const book = state.active.book;
@@ -809,7 +951,7 @@ export function createWorkspace(state, features, view) {
   }
 
   function updateStatus() {
-    $("save").disabled = state.active?.kind !== "notebook";
+    $("save").disabled = !["notebook", "ai", "python"].includes(state.active?.kind);
     $("status-file").textContent = state.active?.name || "No file open";
   }
 
@@ -890,6 +1032,7 @@ export function createWorkspace(state, features, view) {
           if (!isCurrent()) return;
         }
         if (/\.ipynb$/i.test(path)) await openNotebook(path, false, isCurrent);
+        else if (/\.py$/i.test(path)) await openPythonFile(path, false, isCurrent);
         else await setProject(path, null, false, isCurrent);
       } else {
         const session = loadNotebookSession();
@@ -955,6 +1098,53 @@ export function createWorkspace(state, features, view) {
     input.focus();
   }
 
+  function createPythonFile(parentFolder) {
+    const parent = parentFolder || state.project.path;
+    if (!parent) return;
+    const dialog = $("create-file-dialog");
+    const form = $("create-file-form");
+    const input = $("create-file-name");
+    const errorEl = $("create-file-error");
+    const submit = $("create-file-submit");
+    const cancel = $("create-file-cancel");
+    $("create-file-parent").textContent = parent;
+    input.value = "";
+    errorEl.textContent = "";
+    submit.disabled = false;
+    cancel.onclick = () => dialog.close();
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      const name = input.value.trim();
+      if (!name) {
+        errorEl.textContent = "Enter a valid file name";
+        input.focus();
+        return;
+      }
+      submit.disabled = true;
+      errorEl.textContent = "";
+      try {
+        const file = await call("CreatePythonFile", parent, name);
+        dialog.close();
+        projectBranches.add("workspace");
+        if (workspacePathKey(parent) !== workspacePathKey(state.project.path)) {
+          expanded.add(parent);
+        }
+        await refreshProject();
+        const tab = pythonTab(file.name, file);
+        addTab(tab);
+        tab._cm?.view?.focus();
+        report("Created " + file.name);
+      } catch (error) {
+        errorEl.textContent = error?.message || String(error);
+        input.focus();
+      } finally {
+        submit.disabled = false;
+      }
+    };
+    dialog.showModal();
+    input.focus();
+  }
+
   function setup() {
     window.requestWorkbenchClose = async () => {
       if (!tabs.some(hasChanges) || await confirmDiscard()) await call("CloseWindow");
@@ -995,7 +1185,7 @@ export function createWorkspace(state, features, view) {
   }
 
   return {
-    tabs, addTab, activate, choose, closeTab, createFolder, edit, updateUnsaved, newNotebook, refreshProject,
-    renderDocument, renderProject, renderTabs, saveNotebook, setup, updateRestartBlocker, updateStatus,
+    tabs, addTab, activate, choose, closeTab, createFolder, createPythonFile, edit, openNotebook, openPythonFile, updateUnsaved, newNotebook, newPythonFile, refreshProject,
+    renderDocument, renderProject, renderTabs, saveNotebook, savePythonFile, setup, updateRestartBlocker, updateStatus,
   };
 }

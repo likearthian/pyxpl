@@ -1,3 +1,5 @@
+import {createSQLChat} from "./sql-chat.js";
+import {sqlChatSplit} from "./sql-chat-split.js";
 import {resultPanel} from "./results.js";
 import {hoverSQL, sqlDefinition, sqlErrorMessage, sqlIndentEdits, sqlNewline, sqlSignature, statementAt, suggestions} from "./sql-language.js";
 import {$, element, iconButton} from "../../components/dom.js";
@@ -108,7 +110,13 @@ export function setupSQL(state, features, profiles, connection, disconnected, me
       ownerLabel: "",
       dialectLabel: "",
     };
-    const panel = tab.panel = element("section", "sql-panel");
+    const root = tab.panel = element("section", "sql-query");
+    const panel = element("section", "sql-panel");
+    const split = sqlChatSplit(root, panel, () => {
+      tab.cm?.view.requestMeasure();
+    });
+    let lastError;
+    let ai;
     const toolbar = element("div", "sql-toolbar");
     const select = element("select");
     select.setAttribute("aria-label", "SQL connection");
@@ -146,8 +154,11 @@ export function setupSQL(state, features, profiles, connection, disconnected, me
     const results = resultPanel(snapshot => {
       if (snapshot.target !== targetKey()) return report("Restore the original connection and billing project to rerun this result.", true);
       execute("read", snapshot.sql);
-    }, cancel);
-    tab.releaseResults = results.reset;
+    }, cancel, () => ai?.refresh());
+    tab.releaseResults = () => {
+      ai?.dispose();
+      results.reset();
+    };
     function toggleResults(visible = results.root.hidden) {
       results.root.hidden = splitter.hidden = !visible;
       toggle.setAttribute("aria-pressed", String(visible));
@@ -198,7 +209,7 @@ export function setupSQL(state, features, profiles, connection, disconnected, me
     toolbar.append(iconButton("save", "Save query (Ctrl+S)", () => saveSQL(tab)),
       iconButton("format", "Format SQL (Ctrl+Shift+F)", format), element("span","toolbar-divider"),
       run, exportQuery, estimate, explain, stop, write, element("span","toolbar-divider"), toggle,
-      timer, element("div","spacer"), dialectBadge, select, billing);
+      split.toggle, split.expandEditor, timer, element("div","spacer"), dialectBadge, select, billing);
     panel.append(toolbar, source, splitter, results.root);
     toggleResults(true);
     const hint = "Ctrl+Enter runs the active statement. Ctrl+Space shows suggestions.";
@@ -213,7 +224,7 @@ export function setupSQL(state, features, profiles, connection, disconnected, me
       view.dispatch({selection: {anchor: end}});
     });
     tab.cm = source._cm = window.PyXPLCodeMirror.createTextEditor(source, {
-      value, sql: true, ariaLabel: "SQL editor", onChange: () => ws.edit(tab),
+      value, sql: true, ariaLabel: "SQL editor", onChange: () => { ws.edit(tab); ai?.refresh(); },
       newline: sqlNewline,
       definition(view, pos) {
         const doc = view.state.doc;
@@ -251,6 +262,58 @@ export function setupSQL(state, features, profiles, connection, disconnected, me
     function targetKey() {
       return JSON.stringify([tab.profileID,project(),billing.value.trim()]);
     }
+    function editorStatement() {
+      const {doc, selection} = tab.cm.view.state;
+      const cursor = selection.main;
+      return cursor.empty ? statementAt(doc.toString(), cursor.head) :
+        {start: cursor.from, text: doc.sliceString(cursor.from, cursor.to)};
+    }
+    function aiContext(action) {
+      const key = targetKey();
+      const version = tab.change;
+      const dialect = tab.dialectLabel;
+      const p = current();
+      const catalog = p ? metadata.forEditor(p, project()) : null;
+      if (action === "fix") {
+        const failure = lastError?.key === key ? lastError : null;
+        return {key, version, dialect, catalog, sql: failure?.sql || "", error: failure?.error,
+          range: failure?.version === version ? failure.range : null};
+      }
+      const statement = editorStatement();
+      const sql = statement.text.trim();
+      const from = statement.start + statement.text.length - statement.text.trimStart().length;
+      return {key, version, dialect, catalog, sql, destination: p ? profileName(p) : "",
+        range: sql ? {from, to: from + sql.length} : null,
+        label: sql ? (tab.cm.view.state.selection.main.empty ? "Active statement" : "Selected SQL") : ""};
+    }
+    ai = createSQLChat(split.chat, aiContext, (sql, snapshot, replace) => {
+      if (snapshot.key !== targetKey()) return report("Restore the query connection used for this suggestion.", true);
+      if (replace && snapshot.version !== tab.change) {
+        return report("The query changed. Ask AI again or use Insert at cursor.", true);
+      }
+      const view = tab.cm.view;
+      const from = replace ? snapshot.range.from : view.state.selection.main.head;
+      const to = replace ? snapshot.range.to : from;
+      sql = sql.replace(/\r\n?/g, "\n");
+      view.dispatch({changes: {from, to, insert: sql},
+        selection: {anchor: from + sql.length}, scrollIntoView: true, userEvent: "input"});
+      split.revealEditor();
+      view.focus();
+    }, results, {
+      current: key => targetKey() === key,
+      run(key, query, shareResults) {
+        if (state.active !== tab || !current() || targetKey() !== key || tab.busy) {
+          return {error: "The query tab, database connection, or billing project changed, or another query is running."};
+        }
+        if (results.full()) return {error: "Close a pinned result before running another query."};
+        return execute("read", query, {shareResults});
+      },
+    });
+    split.toggle.addEventListener("click", () => {
+      if (!split.chat.hidden) ai.focus();
+    });
+    for (const event of ["pointerup", "keyup"]) source.addEventListener(event, ai.refresh);
+    billing.addEventListener("input", ai.refresh);
     tab.sync = () => {
       const owned = owner();
       const opts = [new Option("Choose connection", "")];
@@ -279,6 +342,7 @@ export function setupSQL(state, features, profiles, connection, disconnected, me
         tab.target = p;
       }
       ws.renderTabs();
+      ai.refresh();
     };
     select.onchange = () => {
       profile = null;
@@ -290,13 +354,12 @@ export function setupSQL(state, features, profiles, connection, disconnected, me
     };
     tab.sync();
 
-    async function execute(mode, savedSQL) {
+    async function execute(mode, savedSQL, agent) {
       if (tab.busy) return;
       const p = current();
-      const selection = tab.cm.view.state.selection.main;
       const text = tab.cm.getValue();
-      const statement = selection.empty ? statementAt(text, selection.head) :
-        {start:selection.from,text:text.slice(selection.from,selection.to)};
+      const statement = editorStatement();
+      const version = tab.change;
       let sql = savedSQL ?? statement.text.trim();
       const editorStart = savedSQL == null ? statement.start + statement.text.length - statement.text.trimStart().length : null;
       const addedPrefix = mode === "explain" ? "EXPLAIN ".length : 0;
@@ -339,8 +402,18 @@ export function setupSQL(state, features, profiles, connection, disconnected, me
         if (result.bytes || mode === "estimate") info.push(result.bytes.toLocaleString() + " bytes");
         results.message([...info.filter(Boolean),elapsed()].join(" · "),false,!result.columns?.length);
         if (result.columns?.length) results.add(result,sql,elapsed(),mode,key);
+        if (agent) return {
+          message: result.message,
+          total_rows: result.total,
+          sample: agent.shareResults && result.columns?.length ? results.aiSample() : undefined,
+        };
       } catch (error) {
-        results.message(sqlErrorMessage(error.message || String(error),text,editorStart,addedPrefix),true);
+        const message = error.message || String(error);
+        results.message(sqlErrorMessage(message,text,editorStart,addedPrefix),true);
+        lastError = {key, version, sql, error: message,
+          range: editorStart == null || addedPrefix ? null : {from: editorStart, to: editorStart + sql.length}};
+        ai.refresh();
+        if (agent) return {error: message.slice(0, 1000)};
       } finally {
         clearInterval(interval);
         timer.textContent = "";
@@ -350,8 +423,8 @@ export function setupSQL(state, features, profiles, connection, disconnected, me
       }
     }
     tab.run = () => execute("read");
-    panel.addEventListener("keydown", event => {
-      if (event.altKey && event.key === "8") {
+    root.addEventListener("keydown", event => {
+      if (event.altKey && event.key === "8" && panel.contains(event.target)) {
         event.preventDefault();
         toggleResults();
       }

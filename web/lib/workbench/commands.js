@@ -1,13 +1,25 @@
 import {call} from "../api/workbench.js";
 import {$, element} from "../../components/dom.js";
-import {toggleInspectorPane, togglePanel} from "../settings/layout.js";
+import {paneMoveAction, toggleInspectorPane, togglePanel} from "../settings/layout.js";
 
 export function setupCommands(state, features, updates) {
+  const sidePanelCommands = ["left", "right"].map((side, index) => {
+    const digit = index + 1;
+    const button = $("toggle-" + side + "-panel");
+    const label = "Toggle " + side + " side panel";
+    const shortcut = "Ctrl+Shift+" + digit;
+    button.title = label + " (" + shortcut + ")";
+    button.setAttribute("aria-keyshortcuts", "Control+Shift+" + digit + " Meta+Shift+" + digit);
+    return {cat: "View", label, shortcut, code: "Digit" + digit, button, action: () => button.click()};
+  });
+
   function setupContextMenu() {
     const menu = $("context-menu");
+    let paneTrigger = null;
     const hide = () => {
       menu.hidden = true;
       menu.replaceChildren();
+      paneTrigger = null;
     };
 
     const copyText = async (text) => {
@@ -77,6 +89,9 @@ export function setupCommands(state, features, updates) {
       const sqlEditor = target.closest(".sql-source");
       if (sqlEditor) return [...editItemsFor(sqlEditor, sqlEditor._cm), {sep:true},
         {label: "Run query", shortcut: "Ctrl+Enter", action: () => state.active.run()}];
+      const pyEditor = target.closest(".python-file-editor");
+      if (pyEditor) return [...editItemsFor(pyEditor, pyEditor._cm), {sep:true},
+        {label: "Save file", shortcut: "Ctrl+S", action: () => features.workspace.savePythonFile(state.active)}];
       const items = [];
       const editable = target.closest('textarea, input[type="text"], input[type="search"]');
       const textEditor = target.closest(".cell-text-editor");
@@ -121,6 +136,8 @@ export function setupCommands(state, features, updates) {
           if (items.length) items.push({sep: true});
           if (tab.kind === "notebook") {
             items.push({label: "Save notebook", shortcut: "Ctrl+S", action: () => { features.workspace.activate(tab); features.workspace.saveNotebook(); }});
+          } else if (tab.kind === "python") {
+            items.push({label: "Save file", shortcut: "Ctrl+S", action: () => { features.workspace.activate(tab); features.workspace.savePythonFile(tab); }});
           }
           items.push({label: "Close tab", action: () => features.workspace.closeTab(tab)});
           if (features.workspace.tabs.length > 1) {
@@ -139,6 +156,7 @@ export function setupCommands(state, features, updates) {
         const row = target.closest("[data-project-row]");
         const targetFolder = row ? row.dataset.projectFolder : state.project.path;
         items.push(
+          {label: "New Python file…", disabled: !targetFolder, action: () => features.workspace.createPythonFile(targetFolder)},
           {label: "New folder…", disabled: !targetFolder, action: () => features.workspace.createFolder(targetFolder)},
           {label: "New notebook", shortcut: "Ctrl+N", action: features.workspace.newNotebook},
           {sep: true},
@@ -159,6 +177,8 @@ export function setupCommands(state, features, updates) {
         );
         if (state.active?.kind === "notebook") {
           items.push({label: "Save notebook", shortcut: "Ctrl+S", action: () => features.workspace.saveNotebook()});
+        } else if (state.active?.kind === "python") {
+          items.push({label: "Save file", shortcut: "Ctrl+S", action: () => features.workspace.savePythonFile(state.active)});
         }
         items.push(
           {sep: true},
@@ -171,6 +191,14 @@ export function setupCommands(state, features, updates) {
     document.addEventListener("contextmenu", (event) => {
       event.preventDefault();
       if (event.target.closest("dialog")) return hide();
+      paneTrigger = event.target.closest("[data-dock-pane]");
+      if (paneTrigger) {
+        const rect = paneTrigger.getBoundingClientRect();
+        const keyboard = !event.clientX && !event.clientY;
+        showItems([paneMoveAction(paneTrigger.dataset.dockPane)], keyboard ? rect.left : event.clientX, keyboard ? rect.bottom : event.clientY);
+        menu.querySelector("button")?.focus();
+        return;
+      }
       showItems(buildItems(event.target), event.clientX, event.clientY);
     });
 
@@ -213,7 +241,9 @@ export function setupCommands(state, features, updates) {
     document.addEventListener("keydown", (event) => {
       if (!menu.hidden && event.key === "Escape") {
         event.preventDefault();
+        const trigger = paneTrigger;
         hide();
+        trigger?.focus();
       }
     });
     window.addEventListener("blur", hide);
@@ -229,14 +259,17 @@ export function setupCommands(state, features, updates) {
 
     const getCommands = () => {
       const isBook = state.active?.kind === "notebook";
+      const isPython = state.active?.kind === "python";
       const busy = !!state.active?.busy;
       const cell = isBook ? state.active.book.cells[state.active.selected] : null;
       return [
         {cat: "File", label: "New notebook", shortcut: "Ctrl+N", action: features.workspace.newNotebook},
+        {cat: "File", label: "New Python file", action: features.workspace.newPythonFile},
         {cat: "File", label: "Open notebook…", shortcut: "Ctrl+O", action: () => features.workspace.choose("notebook")},
+        {cat: "File", label: "Open Python file…", action: () => features.workspace.choose("python-file")},
         {cat: "File", label: "Open workspace folder…", action: () => features.workspace.choose("folder")},
-        {cat: "File", label: "Save notebook", shortcut: "Ctrl+S", disabled: !isBook, action: () => features.workspace.saveNotebook(false)},
-        {cat: "File", label: "Save notebook as…", shortcut: "Ctrl+Shift+S", disabled: !isBook, action: () => features.workspace.saveNotebook(true)},
+        {cat: "File", label: isPython ? "Save file" : "Save notebook", shortcut: "Ctrl+S", disabled: !isBook && !isPython, action: () => features.workspace.saveNotebook(false)},
+        {cat: "File", label: isPython ? "Save file as…" : "Save notebook as…", shortcut: "Ctrl+Shift+S", disabled: !isBook && !isPython, action: () => features.workspace.saveNotebook(true)},
         {cat: "File", label: "Close active tab", disabled: !state.active, action: () => features.workspace.closeTab(state.active)},
         {cat: "Cell", label: "Run current cell", shortcut: "Ctrl+Enter", disabled: !isBook || busy || cell?.cell_type !== "code", action: () => features.kernel.runCells([state.active.selected])},
         {cat: "Cell", label: "Run all cells", disabled: !isBook || busy, action: () => features.kernel.runCells(state.active.book.cells.map((_, i) => i))},
@@ -248,6 +281,7 @@ export function setupCommands(state, features, updates) {
         {cat: "Kernel", label: "Interrupt kernel", disabled: !isBook || !busy, action: features.kernel.interruptKernel},
         {cat: "Kernel", label: "Restart kernel", disabled: !isBook || busy, action: () => features.kernel.restartKernel(state.active)},
         {cat: "Kernel", label: "Refresh Python environment", disabled: !isBook, action: () => features.kernel.loadEnvironment(state.active)},
+        ...sidePanelCommands.map(command => ({...command, disabled: command.button.disabled})),
         {cat: "View", label: "Toggle Explorer", action: () => togglePanel("project")},
         {cat: "View", label: "Toggle Database", action: () => toggleInspectorPane("database")},
         {cat: "View", label: "Toggle Inspector", action: () => toggleInspectorPane("details")},
@@ -256,7 +290,7 @@ export function setupCommands(state, features, updates) {
         {cat: "View", label: "Toggle Python console", action: () => togglePanel("console")},
         {cat: "View", label: "Clear Python console", disabled: !isBook, action: () => { state.active.console = []; features.kernel.renderConsole(); }},
         {cat: "View", label: "Refresh Explorer", action: features.workspace.refreshProject},
-        {cat: "View", label: "Reset panel sizes", action: () => $("reset-layout").click()},
+        {cat: "View", label: "Reset panels", action: () => $("reset-layout").click()},
         {cat: "Preferences", label: "Open Settings", shortcut: "Ctrl+,", action: () => $("open-settings").click()},
         {cat: "Help", label: updates.label, disabled: updates.installing, action: updates.check},
       ];
@@ -351,6 +385,15 @@ export function setupCommands(state, features, updates) {
     if (document.querySelector("dialog[open]")) return;
     const cmd = event.ctrlKey || event.metaKey;
     const key = event.key.toLowerCase();
+    if (cmd && event.shiftKey && !event.altKey && !event.isComposing) {
+      const command = sidePanelCommands.find(command => command.code === event.code);
+      if (command && !command.button.disabled) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat) command.action();
+        return;
+      }
+    }
     if (cmd && ["s", "o", "n"].includes(key)) {
       event.preventDefault();
       if (key === "s") features.workspace.saveNotebook(event.shiftKey);

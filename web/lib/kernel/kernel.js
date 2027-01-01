@@ -13,7 +13,7 @@ export function createKernel(state, features, view) {
     if (tab === state.active) view.updateStatus();
     try {
       const folder = tab.kernelFolder ?? (tab.folder || state.project.path);
-      const result = await call("Execute", tab.id, tab.python, folder, source, tab.bundledRuntime);
+      const result = await call("Execute", tab.id, tab.python, folder, source, tab.bundledRuntime, state.project.path);
       if (result.python) {
         tab.lastEnvironment = {python: result.python, bundledRuntime: result.bundledRuntime === true};
         rememberNotebookEnvironment(tab.path, tab.lastEnvironment);

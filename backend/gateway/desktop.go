@@ -47,6 +47,8 @@ func (w *Desktop) Pick(kind, folder string) (string, error) {
 		opts.Title, opts.Directory = "Open workspace", true
 	case "notebook":
 		opts.Title, opts.Filters = "Open notebook", notebookFilter
+	case "python-file":
+		opts.Title, opts.Filters = "Open Python file", pythonFilter
 	case "python":
 		opts.Title = "Choose Python interpreter"
 	case "bigquery-credentials":
@@ -71,11 +73,19 @@ func (w *Desktop) Pick(kind, folder string) (string, error) {
 }
 
 var notebookFilter = []mygo.FileFilter{{Name: "Jupyter notebook", Extensions: []string{"ipynb"}}}
+var pythonFilter = []mygo.FileFilter{{Name: "Python file", Extensions: []string{"py"}}}
 
 func (w *Desktop) PickSave(folder, name string) (string, error) {
 	return mygo.Dialog.Save(mygo.SaveDialogOptions{
 		Parent: w.window, Title: "Save notebook", DefaultPath: filepath.Join(folder, name),
 		Filters: notebookFilter, CreateDirectories: true,
+	})
+}
+
+func (w *Desktop) PickSavePython(folder, name string) (string, error) {
+	return mygo.Dialog.Save(mygo.SaveDialogOptions{
+		Parent: w.window, Title: "Save Python file", DefaultPath: filepath.Join(folder, name),
+		Filters: pythonFilter, CreateDirectories: true,
 	})
 }
 

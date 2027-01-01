@@ -1,4 +1,5 @@
 import {$, element} from "./dom.js";
+import {parseOutputStructure, renderOutputTree} from "./output-tree.js";
 import {toggleInspectorPane} from "../lib/settings/layout.js";
 
 export function showInspector(content) {
@@ -17,11 +18,15 @@ export function showInspector(content) {
 
 export function inspectorFields(fields, selected = -1) {
   const list = element("dl");
-  fields.forEach(([name, value, type], index) => {
+  fields.forEach(([name, value, type, schema], index) => {
     const label = element("dt", "", name);
     if (type) label.append(element("small", "", type));
     const text = value == null ? "NULL" : String(value);
-    const data = element("dd", "", text === "" ? '""' : text);
+    const structured = schema?.fields || schema?.item ||
+      /^(?:(?:array|list|large_list|fixed_size_list)\s*[<(\[]\s*(?:[a-z_][a-z0-9_]*\s*:\s*)?)*(?:struct|record|map)\b/i.test(type?.trim() ?? "");
+    const tree = structured ? parseOutputStructure(text) : null;
+    const data = element("dd", "", tree ? "" : text === "" ? '""' : text);
+    if (tree) data.append(renderOutputTree(tree, schema));
     if (index === selected) {
       label.classList.add("selected");
       data.classList.add("selected");
